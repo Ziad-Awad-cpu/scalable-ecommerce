@@ -10,5 +10,29 @@ services:
     volumes:
       - catalog-data:/var/lib/postgresql/data
 
+  cart-db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: cart
+      POSTGRES_USER: cart
+      POSTGRES_PASSWORD: cart-local-dev
+    ports:
+      - "127.0.0.1:5434:5432"
+    volumes:
+      - cart-data:/var/lib/postgresql/data
+
+  orders-db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: orders
+      POSTGRES_USER: orders
+      POSTGRES_PASSWORD: orders-local-dev
+    ports:
+      - "127.0.0.1:5435:5432"
+    volumes:
+      - orders-data:/var/lib/postgresql/data 
+
 volumes:
   catalog-data:
+  cart-data:
+  orders-data:
