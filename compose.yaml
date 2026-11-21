@@ -32,7 +32,18 @@ services:
     volumes:
       - orders-data:/var/lib/postgresql/data 
 
+  inventory-db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: inventory
+      POSTGRES_PASSWORD: inventory-local-dev
+      POSTGRES_DB: inventory
+    ports:
+      - "127.0.0.1:5436:5432"
+    volumes:
+      - inventory-data:/var/lib/postgresql/data
 volumes:
   catalog-data:
   cart-data:
   orders-data:
+  inventory-data:  
