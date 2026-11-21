@@ -239,6 +239,10 @@ public static class CheckoutEndpoints
             {
                 return Results.StatusCode(502);
             }
+            catch (OperationCanceledException)
+            {
+                return Results.StatusCode(504); // Catalog request timeout
+            }
 
             if (quote.ExpiresAtUtc <= DateTimeOffset.UtcNow)
             {

@@ -24,6 +24,7 @@ builder.Services.AddHttpClient("Cart", client => {
 builder.Services.AddHttpClient("Catalog", client =>
 {
     client.BaseAddress = new Uri("http://localhost:5080");
+    client.Timeout = TimeSpan.FromSeconds(5);
 });
 var app = builder.Build();
 
