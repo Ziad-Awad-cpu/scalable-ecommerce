@@ -2,8 +2,10 @@ using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using Orders.Api.Contracts;
 using Orders.Api.Data;
-using System.Net.Http.Json;
 using Orders.Api.Endpoints;
+using Orders.Api.Services;
+using System.Net.Http.Json;
+using Orders.Api.Workers;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -26,6 +28,16 @@ builder.Services.AddHttpClient("Catalog", client =>
     client.BaseAddress = new Uri("http://localhost:5080");
     client.Timeout = TimeSpan.FromSeconds(5);
 });
+
+// Connect to Inventory Service
+builder.Services.AddHttpClient("Inventory", client => {
+    client.BaseAddress = new Uri("http://localhost:5083/");
+    client.Timeout = TimeSpan.FromSeconds(5);
+});
+
+builder.Services.AddScoped<OrderStockService>();
+
+builder.Services.AddHostedService<PendingStockWorker>();
 var app = builder.Build();
 
 app.MapGet("/", () => "Hello World!");

@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using Orders.Api.Contracts;
 using Orders.Api.Data;
+using Orders.Api.Services;
 
 namespace Orders.Api.Endpoints;
 
@@ -179,7 +180,8 @@ public static class CheckoutEndpoints
         });
 
 
-        app.MapPost("/checkout/quotes/{quoteId:guid}/confirm", async (Guid quoteId, OrdersDbContext db, IHttpClientFactory httpClientFactory) =>
+        app.MapPost("/checkout/quotes/{quoteId:guid}/confirm", async (Guid quoteId, OrdersDbContext db, 
+            IHttpClientFactory httpClientFactory, OrderStockService orderStockService) =>
         {
 
             var customerId = Guid.Parse("22222222-2222-2222-2222-222222222222");
@@ -189,12 +191,12 @@ public static class CheckoutEndpoints
             {
                 return Results.NotFound();
             }
-            var existingOrder = await db.Orders.FirstOrDefaultAsync(o =>
+            var existingOrder = await db.Orders.Include(o => o.Lines).FirstOrDefaultAsync(o =>
                 o.CheckoutQuoteId == quote.Id && o.CustomerId == customerId);
-
+               
             if (existingOrder is not null)
             {
-                return Results.Ok(new { orderId = existingOrder.Id });
+                return await orderStockService.ReserveStockAsync(existingOrder);
             }
 
             if (quote.Status != QuoteStatus.Pending)
@@ -264,12 +266,12 @@ public static class CheckoutEndpoints
             {
                 await transaction.RollbackAsync();
 
-                var savedOrder = await db.Orders.AsNoTracking()
+                var savedOrder = await db.Orders.Include(o => o.Lines)
                 .SingleOrDefaultAsync(o => o.CheckoutQuoteId == quoteId && o.CustomerId == customerId);
 
                 if (savedOrder is not null)
                 {
-                    return Results.Ok(new { orderId = savedOrder.Id });
+                    return await orderStockService.ReserveStockAsync(savedOrder);
                 }
 
                 return Results.Conflict("Quote has expired or is no longer pending.");
@@ -313,13 +315,13 @@ public static class CheckoutEndpoints
                 await transaction.RollbackAsync();
                 db.ChangeTracker.Clear();
 
-                var savedOrder = await db.Orders.SingleAsync(o =>
+                var savedOrder = await db.Orders.Include(o => o.Lines).SingleAsync(o =>
                     o.CheckoutQuoteId == quoteId && o.CustomerId == customerId);
 
-                return Results.Ok(new { orderId = savedOrder.Id });
+                return await orderStockService.ReserveStockAsync(savedOrder); 
             }
 
-            return Results.Ok(new { orderId = order.Id });
+            return await orderStockService.ReserveStockAsync(order);
         });
 
 

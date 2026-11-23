@@ -12,5 +12,6 @@ public sealed class Order
 
     public List<OrderLine> Lines { get; set; } = new();
 
+    public OrderStatus Status { get; set; } = OrderStatus.PendingStock;
     public Guid? CheckoutQuoteId { get; set; }
 }

@@ -16,6 +16,7 @@ public static class OrderEnpoints
                 {
                     o.Id,
                     o.CreatedAtUtc,
+                    o.Status,
                     Lines = o.Lines.Select(l => new
                     {
                         l.ProductName,
