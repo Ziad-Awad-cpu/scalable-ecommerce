@@ -42,8 +42,20 @@ services:
       - "127.0.0.1:5436:5432"
     volumes:
       - inventory-data:/var/lib/postgresql/data
+
+  payments-db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: payments
+      POSTGRES_PASSWORD: payments-local-dev
+      POSTGRES_DB: payments
+    ports:
+      - "127.0.0.1:5437:5432"
+    volumes:
+      - payments-data:/var/lib/postgresql/data
 volumes:
   catalog-data:
   cart-data:
   orders-data:
-  inventory-data:  
+  inventory-data:
+  payments-data:

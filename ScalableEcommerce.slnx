@@ -4,5 +4,6 @@
     <Project Path="src/Catalog.Api/Catalog.Api.csproj" />
     <Project Path="src/Inventory.Api/Inventory.Api.csproj" />
     <Project Path="src/Orders.Api/Orders.Api.csproj" />
+    <Project Path="src/Payments.Api/Payments.Api.csproj" />
   </Folder>
 </Solution>
