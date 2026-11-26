@@ -26,12 +26,16 @@ public sealed class OrderPaymentNotificationWorker(
                     var notificationService = scope.ServiceProvider
                         .GetRequiredService<OrderPaymentNotificationService>();
 
+                    var now = DateTimeOffset.UtcNow;
+
                     var attempts = await db.PaymentAttempts
                         .AsNoTracking()
                         .Where(a =>
                             a.Status == PaymentAttemptStatus.Succeeded &&
-                            a.OrderNotifiedAtUtc == null)
-                        .OrderBy(a => a.CreatedAtUtc)
+                            a.OrderNotifiedAtUtc == null &&
+                            (a.NextOrderNotificationAtUtc == null ||
+                             a.NextOrderNotificationAtUtc <= now))
+                        .OrderBy(a => a.NextOrderNotificationAtUtc ?? a.CreatedAtUtc)
                         .ThenBy(a => a.Id)
                         .Take(10)
                         .ToListAsync(stoppingToken);
@@ -50,6 +54,15 @@ public sealed class OrderPaymentNotificationWorker(
                         }
                         catch (Exception exception)
                         {
+                            var nextRetryAt = DateTimeOffset.UtcNow.AddMinutes(1);
+
+                            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                                    UPDATE "PaymentAttempts"
+                                    SET "NextOrderNotificationAtUtc" = {nextRetryAt}
+                                    WHERE "Id" = {attempt.Id}
+                                      AND "Status" = {(int)PaymentAttemptStatus.Succeeded}
+                                      AND "OrderNotifiedAtUtc" IS NULL
+                                    """, stoppingToken);
                             logger.LogError(exception,
                                 "Order notification failed for attempt {AttemptId}",
                                 attempt.Id);

@@ -15,4 +15,6 @@ public sealed class PaymentAttempt
     public DateTimeOffset CreatedAtUtc { get; set; }
 
     public DateTimeOffset? OrderNotifiedAtUtc { get; set; }
+
+    public DateTimeOffset? NextOrderNotificationAtUtc { get; set; }
 }
