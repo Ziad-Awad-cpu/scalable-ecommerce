@@ -25,6 +25,10 @@ builder.Services.AddHttpClient("Orders", client => {
 builder.Services.AddScoped<PaymentProcessingService>();
 
 builder.Services.AddHostedService<PendingPaymentWorker>();
+
+builder.Services.AddScoped<OrderPaymentNotificationService>();
+
+builder.Services.AddHostedService<OrderPaymentNotificationWorker>();
 var app = builder.Build();
 
 app.MapGet("/", () => "Hello World!");
@@ -197,6 +201,30 @@ app.MapPost("/payments/attempts", async (
     return await paymentProcessingService.ProcessAsync(
      existingAttempt, cancellationToken);
 
+});
+
+app.MapGet("/payments/attempts/{attemptId:guid}", async (Guid attemptId, PaymentsDbContext db, CancellationToken cancellationToken) =>
+{
+    if(attemptId == Guid.Empty)
+    {
+        return Results.BadRequest("Attempt id is required.");
+    }
+
+    var attempt = await db.PaymentAttempts.AsNoTracking()
+                    .SingleOrDefaultAsync(item => item.Id == attemptId, cancellationToken);
+
+    if(attempt is null)
+    {
+        return Results.NotFound("This attempt does not exist.");
+    }
+    return Results.Ok(new
+    {
+        attemptId = attempt.Id,
+        orderId = attempt.OrderId,
+        amount = attempt.Amount,
+        currency = attempt.Currency,
+        status = attempt.Status
+    });
 });
 
 app.Run();

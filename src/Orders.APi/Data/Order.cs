@@ -14,4 +14,6 @@ public sealed class Order
 
     public OrderStatus Status { get; set; } = OrderStatus.PendingStock;
     public Guid? CheckoutQuoteId { get; set; }
+
+    public OrderPaymentStatus PaymentStatus { get; set; } = OrderPaymentStatus.Unpaid;
 }

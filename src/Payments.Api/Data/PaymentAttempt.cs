@@ -13,4 +13,6 @@ public sealed class PaymentAttempt
     public PaymentAttemptStatus Status { get; set; } = PaymentAttemptStatus.Pending;
 
     public DateTimeOffset CreatedAtUtc { get; set; }
+
+    public DateTimeOffset? OrderNotifiedAtUtc { get; set; }
 }

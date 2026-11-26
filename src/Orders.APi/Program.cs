@@ -35,6 +35,12 @@ builder.Services.AddHttpClient("Inventory", client => {
     client.Timeout = TimeSpan.FromSeconds(5);
 });
 
+// Connect to Payments Service
+builder.Services.AddHttpClient("Payments", client => {
+    client.BaseAddress = new Uri("http://localhost:5084/");
+    client.Timeout = TimeSpan.FromSeconds(5);
+});
+
 builder.Services.AddScoped<OrderStockService>();
 
 builder.Services.AddHostedService<PendingStockWorker>();
