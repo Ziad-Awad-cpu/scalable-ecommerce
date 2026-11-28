@@ -3,7 +3,8 @@ using Npgsql;
 using Orders.Api.Contracts;
 using Orders.Api.Data;
 using Orders.Api.Services;
-
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authentication;
 namespace Orders.Api.Endpoints;
 
 public static class CheckoutEndpoints
@@ -70,18 +71,40 @@ public static class CheckoutEndpoints
         });
 
 
-        app.MapPost("/checkout/quotes", async (IHttpClientFactory httpClientFactory, OrdersDbContext db) =>
+        app.MapPost("/checkout/quotes", async (IHttpClientFactory httpClientFactory,
+            OrdersDbContext db,
+            ClaimsPrincipal user, HttpContext httpContext, CancellationToken cancellationToken) =>
         {
+
+            if(!Guid.TryParse(user.FindFirst("sub")?.Value, out var customerId))
+            {
+                return Results.Forbid();
+            }
             try
             {
+                var accessToken = await httpContext.GetTokenAsync("access_token");
+
+                if (string.IsNullOrWhiteSpace(accessToken))
+                {
+                    return Results.Unauthorized();
+                }
+
+                using var cartRequest = new HttpRequestMessage(HttpMethod.Get, "cart/items");
+
+                cartRequest.Headers.Authorization = new System.Net.Http.Headers.
+                AuthenticationHeaderValue("Bearer", accessToken);
+
                 var cartClient = httpClientFactory.CreateClient("Cart");
-                using var cartResponse = await cartClient.GetAsync("cart/items");
+
+                using var cartResponse = await cartClient.SendAsync(cartRequest, cancellationToken);
 
                 if (!cartResponse.IsSuccessStatusCode)
                 {
                     return Results.StatusCode(502); // Bad Getway — could not communicate with the cart service
                 }
-                var cartItems = await cartResponse.Content.ReadFromJsonAsync<List<CartItemResponse>>();
+                var cartItems = await cartResponse.Content
+                    .ReadFromJsonAsync<List<CartItemResponse>>(
+                        cancellationToken: cancellationToken);
 
                 if (cartItems is null)
                 {
@@ -99,7 +122,7 @@ public static class CheckoutEndpoints
                 {
 
                     Id = Guid.NewGuid(),
-                    CustomerId = Guid.Parse("22222222-2222-2222-2222-222222222222"),
+                    CustomerId = customerId,
                     CreatedAtUtc = now,
                     ExpiresAtUtc = now.AddMinutes(10)
                 };
@@ -108,14 +131,16 @@ public static class CheckoutEndpoints
 
                 foreach (var item in cartItems)
                 {
-                    using var catalogResponse = await catalogClient.GetAsync($"products/{item.ProductId}");
+                    using var catalogResponse = await catalogClient.GetAsync($"products/{item.ProductId}", cancellationToken);
 
                     if (!catalogResponse.IsSuccessStatusCode)
                     {
                         return Results.StatusCode(502); // Bad Getway — could not communicate with the catalog service
                     }
 
-                    var product = await catalogResponse.Content.ReadFromJsonAsync<CatalogProductResponse>();
+                    var product = await catalogResponse.Content
+                        .ReadFromJsonAsync<CatalogProductResponse>(
+                            cancellationToken: cancellationToken);
 
                     if (product is null)
                     {
@@ -134,7 +159,7 @@ public static class CheckoutEndpoints
                 }
 
                 db.CheckoutQuotes.Add(quote);
-                await db.SaveChangesAsync();
+                await db.SaveChangesAsync(cancellationToken);
 
                 return Results.Ok(new { quote.Id, quote.ExpiresAtUtc });
             }
@@ -143,15 +168,18 @@ public static class CheckoutEndpoints
                 return Results.StatusCode(502);
             }
 
-        });
+        }).RequireAuthorization();
 
 
-        app.MapGet("/checkout/quotes/{quoteId:guid}", async (Guid quoteId, OrdersDbContext db) => {
+        app.MapGet("/checkout/quotes/{quoteId:guid}", async (Guid quoteId, OrdersDbContext db, ClaimsPrincipal user) => {
 
-            var customerId = Guid.Parse("22222222-2222-2222-2222-222222222222");
+
+            if (!Guid.TryParse(user.FindFirst("sub")?.Value, out var customerId))
+            {
+                return Results.Forbid();
+            }
 
             var quote = await db.CheckoutQuotes
-            //.Include(q => q.Lines)
             .Where(q => q.Id == quoteId && q.CustomerId == customerId)
             .Select(q => new
             {
@@ -177,20 +205,25 @@ public static class CheckoutEndpoints
 
             return Results.Ok(quote);
 
-        });
+        }).RequireAuthorization();
 
 
         app.MapPost("/checkout/quotes/{quoteId:guid}/confirm", async (Guid quoteId, OrdersDbContext db, 
-            IHttpClientFactory httpClientFactory, OrderStockService orderStockService) =>
+            IHttpClientFactory httpClientFactory, OrderStockService orderStockService, ClaimsPrincipal user) =>
         {
 
-            var customerId = Guid.Parse("22222222-2222-2222-2222-222222222222");
+            if (!Guid.TryParse(user.FindFirst("sub")?.Value, out var customerId))
+            {
+                return Results.Forbid();
+            }
+
             var quote = await db.CheckoutQuotes.Include(q => q.Lines).FirstOrDefaultAsync(q => q.Id == quoteId && q.CustomerId == customerId);
 
             if (quote is null)
             {
                 return Results.NotFound();
             }
+
             var existingOrder = await db.Orders.Include(o => o.Lines).FirstOrDefaultAsync(o =>
                 o.CheckoutQuoteId == quote.Id && o.CustomerId == customerId);
                
@@ -322,7 +355,7 @@ public static class CheckoutEndpoints
             }
 
             return await orderStockService.ReserveStockAsync(order);
-        });
+        }).RequireAuthorization(); ;
 
 
     }

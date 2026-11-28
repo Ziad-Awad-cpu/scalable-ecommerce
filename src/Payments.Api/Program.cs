@@ -6,6 +6,9 @@ using Payments.Api.Data;
 using Payments.Api.Providers;
 using Payments.Api.Services;
 using Payments.Api.Workers;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using System.Security.Claims;
+
 var builder = WebApplication.CreateBuilder(args);
 
 var connectionString = builder.Configuration.GetConnectionString("Payments")
@@ -29,7 +32,38 @@ builder.Services.AddHostedService<PendingPaymentWorker>();
 builder.Services.AddScoped<OrderPaymentNotificationService>();
 
 builder.Services.AddHostedService<OrderPaymentNotificationWorker>();
+
+builder.Services.AddHttpClient("Keycloak", client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(5);
+});
+
+builder.Services.AddSingleton<ServiceTokenProvider>();
+
+builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(options => {
+        options.Authority = "http://localhost:8080/realms/ecommerce";
+        options.Audience = "payments-api";
+        options.MapInboundClaims = false;
+
+        // Allow HTTP metadata only during local development.
+        options.RequireHttpsMetadata = !builder.Environment.IsDevelopment();
+    });
+
+builder.Services.AddAuthorization(options => {
+    options.AddPolicy("OrdersPaymentAttemptRead", policy =>
+    {
+        policy.RequireAuthenticatedUser();
+        policy.RequireClaim("azp", "orders-service");
+        policy.RequireClaim("permission", "payments.attempt-read");
+    });
+});
+
 var app = builder.Build();
+
+app.UseAuthentication();
+
+app.UseAuthorization();
 
 app.MapGet("/", () => "Hello World!");
 
@@ -37,12 +71,85 @@ app.MapPost("/payments/attempts", async (
     CreatePaymentAttemptRequest request,
     PaymentsDbContext db,
     IHttpClientFactory httpClientFactory,
+    ServiceTokenProvider serviceTokenProvider,
     PaymentProcessingService paymentProcessingService,
+    ClaimsPrincipal user,
     CancellationToken cancellationToken) =>
 {
     if(request.AttemptId == Guid.Empty || request.OrderId == Guid.Empty)
     {
         return Results.BadRequest("Attempt id or Order id cannot be empty");
+    }
+
+    if(!Guid.TryParse(user.FindFirst("sub")?.Value, out var customerId))
+    {
+        return Results.Forbid();
+    }
+
+    OrderResponse? order;
+
+    try
+    {
+        var accessToken = await serviceTokenProvider
+            .GetTokenAsync(cancellationToken);
+
+        var orderClient = httpClientFactory.CreateClient("Orders");
+
+        using var orderRequest = new HttpRequestMessage(
+            HttpMethod.Get,
+            $"internal/orders/{request.OrderId}/payment-details");
+
+        orderRequest.Headers.Authorization =
+            new System.Net.Http.Headers.AuthenticationHeaderValue(
+                "Bearer", accessToken);
+
+        using var orderResponse = await orderClient.SendAsync(
+            orderRequest, cancellationToken);
+
+        if (orderResponse.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            return Results.NotFound("Order was not found.");
+        }
+
+        if (!orderResponse.IsSuccessStatusCode)
+        {
+            return Results.StatusCode(StatusCodes.Status502BadGateway);
+        }
+
+        order = await orderResponse.Content.ReadFromJsonAsync<OrderResponse>(
+            cancellationToken: cancellationToken);
+    }
+    catch (HttpRequestException)
+    {
+        return Results.StatusCode(StatusCodes.Status502BadGateway);
+    }
+    catch (OperationCanceledException)
+        when (!cancellationToken.IsCancellationRequested)
+    {
+        return Results.StatusCode(StatusCodes.Status504GatewayTimeout);
+    }
+    catch (System.Text.Json.JsonException)
+    {
+        return Results.StatusCode(StatusCodes.Status502BadGateway);
+    }
+
+    if (order is null)
+    {
+        return Results.Json(
+        new { error = "Invalid or empty order response from Orders service." },
+        statusCode: StatusCodes.Status502BadGateway);
+    }
+
+    if(order.Id != request.OrderId)
+    {
+        return Results.Json(new {error = "Orders service returned a mismatched order ID." },
+            statusCode: StatusCodes.Status502BadGateway);
+    }
+
+    // return 404 rather than 403 so another customer's order existence is not disclosed.
+    if (order.CustomerId != customerId)
+    {
+       return Results.NotFound("Order was not found.");
     }
 
     //Identify repeated attempt
@@ -75,29 +182,7 @@ app.MapPost("/payments/attempts", async (
     }
     // New Attempt
     if (existingAttempt is null)
-    {
-        var orderClient = httpClientFactory.CreateClient("Orders");
-        using var orderResponse = await orderClient.GetAsync($"orders/{request.OrderId}", cancellationToken);
-
-        if (orderResponse.StatusCode == System.Net.HttpStatusCode.NotFound)
-        {
-            return Results.NotFound("Order was not found.");
-        }
-        if (!orderResponse.IsSuccessStatusCode)
-        {
-            return Results.Json(
-            new { error = "Unable to retrieve order details from Orders service." },
-            statusCode: StatusCodes.Status502BadGateway);
-        }
-
-        var order = await orderResponse.Content.ReadFromJsonAsync<OrderResponse>(cancellationToken);
-
-        if (order is null)
-        {
-            return Results.Json(
-            new { error = "Invalid or empty order response from Orders service." },
-            statusCode: StatusCodes.Status502BadGateway);
-        }
+    { 
         if (order.Status != 1)
         {
             return Results.Conflict("Only confirmed orders can be paid.");
@@ -147,11 +232,13 @@ app.MapPost("/payments/attempts", async (
             Status = PaymentAttemptStatus.Pending,
             CreatedAtUtc = DateTimeOffset.UtcNow
         };
-        try
+        
+       try
         {
             db.PaymentAttempts.Add(existingAttempt);
             await db.SaveChangesAsync(cancellationToken);
         }
+
         catch (DbUpdateException ex) when(ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation } pgEx &&
         (string.Equals(pgEx.ConstraintName, "PK_PaymentAttempts", StringComparison.OrdinalIgnoreCase) ||
          string.Equals(pgEx.ConstraintName, "IX_PaymentAttempts_OrderId", StringComparison.OrdinalIgnoreCase)))
@@ -201,7 +288,7 @@ app.MapPost("/payments/attempts", async (
     return await paymentProcessingService.ProcessAsync(
      existingAttempt, cancellationToken);
 
-});
+}).RequireAuthorization();
 
 app.MapGet("/payments/attempts/{attemptId:guid}", async (Guid attemptId, PaymentsDbContext db, CancellationToken cancellationToken) =>
 {
@@ -225,6 +312,6 @@ app.MapGet("/payments/attempts/{attemptId:guid}", async (Guid attemptId, Payment
         currency = attempt.Currency,
         status = attempt.Status
     });
-});
+}).RequireAuthorization("OrdersPaymentAttemptRead");
 
 app.Run();

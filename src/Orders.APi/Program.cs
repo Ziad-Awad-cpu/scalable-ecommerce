@@ -6,7 +6,7 @@ using Orders.Api.Endpoints;
 using Orders.Api.Services;
 using System.Net.Http.Json;
 using Orders.Api.Workers;
-
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 var builder = WebApplication.CreateBuilder(args);
 
 var connectionString = builder.Configuration.GetConnectionString("Orders")
@@ -41,10 +41,53 @@ builder.Services.AddHttpClient("Payments", client => {
     client.Timeout = TimeSpan.FromSeconds(5);
 });
 
+// Connect to Keycloak token endpoint
+builder.Services.AddHttpClient("Keycloak", client => {
+    client.Timeout = TimeSpan.FromSeconds(5);
+});
+
+builder.Services.AddSingleton<ServiceTokenProvider>();
+
 builder.Services.AddScoped<OrderStockService>();
 
 builder.Services.AddHostedService<PendingStockWorker>();
+
+builder.Services
+    .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(options =>
+    {
+        options.Authority = "http://localhost:8080/realms/ecommerce";
+        options.Audience = "orders-api";
+        options.MapInboundClaims = false;
+
+        // Allow HTTP metadata only during local development.
+        options.RequireHttpsMetadata = !builder.Environment.IsDevelopment();
+    });
+
+builder.Services.AddAuthorization(options =>
+{
+    options.AddPolicy("PaymentsOrderRead", policy =>
+    {
+        policy.RequireAuthenticatedUser();
+        policy.RequireClaim("azp", "payments-service");
+        policy.RequireClaim("permission", "orders.payment-read");
+    });
+});
+
+builder.Services.AddAuthorization(options => {
+    options.AddPolicy("PaymentsOrderVerify", policy =>
+    {
+        policy.RequireAuthenticatedUser();
+        policy.RequireClaim("azp", "payments-service");
+        policy.RequireClaim("payment_verification_permission", "orders.payment-verify");
+    });
+});
+
 var app = builder.Build();
+
+app.UseAuthentication();
+
+app.UseAuthorization();
 
 app.MapGet("/", () => "Hello World!");
 

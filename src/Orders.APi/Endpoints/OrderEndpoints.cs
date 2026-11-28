@@ -1,60 +1,71 @@
 using Microsoft.EntityFrameworkCore;
 using Orders.Api.Contracts;
 using Orders.Api.Data;
-
+using Orders.Api.Services;
+using System.Security.Claims;
 namespace Orders.Api.Endpoints;
 
 public static class OrderEnpoints
 {
     public static void MapOrderEndpoints(this WebApplication app)
     {
-        app.MapGet("/orders/{orderId:guid}", async (Guid orderId, OrdersDbContext db) => {
-            var customerId = Guid.Parse("22222222-2222-2222-2222-222222222222");
+        app.MapGet("/orders/{orderId:guid}", async (
+            Guid orderId,
+            OrdersDbContext db,
+            ClaimsPrincipal user,
+            CancellationToken cancellationToken) => {
 
-            var order = await db.Orders
-                .Where(o => o.Id == orderId && o.CustomerId == customerId)
-                .Select(o => new
+                if (!Guid.TryParse(user.FindFirst("sub")?.Value, out var customerId))
                 {
-                    o.Id,
-                    o.CreatedAtUtc,
-                    o.Status,
-                    o.PaymentStatus,
-                    Lines = o.Lines.Select(l => new
+                    return Results.Forbid();
+                }
+
+
+                var order = await db.Orders
+                    .Where(o => o.Id == orderId && o.CustomerId == customerId)
+                    .Select(o => new
                     {
-                        l.ProductName,
-                        l.Quantity,
-                        l.UnitPrice,
-                        l.Currency
+                        o.Id,
+                        o.CreatedAtUtc,
+                        o.Status,
+                        o.PaymentStatus,
+                        Lines = o.Lines.Select(l => new
+                        {
+                            l.ProductName,
+                            l.Quantity,
+                            l.UnitPrice,
+                            l.Currency
+                        })
                     })
-                })
-                .FirstOrDefaultAsync();
+                    .FirstOrDefaultAsync(cancellationToken);
 
-            if (order is null)
-            {
-                return Results.NotFound();
-            }
+                if (order is null)
+                {
+                    return Results.NotFound();
+                }
 
-            return Results.Ok(order);
-        });
+                return Results.Ok(order);
+
+            }).RequireAuthorization();
 
         app.MapPost("/orders/{orderId:guid}/payments/{attemptId:guid}/verify", async (
             Guid orderId,
             Guid attemptId,
             OrdersDbContext db,
             IHttpClientFactory httpClientFactory,
-            CancellationToken cancellationToken) =>
+            CancellationToken cancellationToken,
+            ServiceTokenProvider serviceTokenProvider) =>
         {
             if (orderId == Guid.Empty || attemptId == Guid.Empty)
             {
                 return Results.BadRequest("Order id and attempt id are required");
             }
 
-            var fixedCustomerId = Guid.Parse("22222222-2222-2222-2222-222222222222");
-
+            
             var order = await db.Orders
                 .Include(o => o.Lines)
                 .SingleOrDefaultAsync(
-                    o => o.Id == orderId && o.CustomerId == fixedCustomerId,
+                    o => o.Id == orderId,
                     cancellationToken);
 
             if (order is null)
@@ -71,10 +82,16 @@ public static class OrderEnpoints
 
             try
             {
+                var accessToken = await serviceTokenProvider.GetTokenAsync(cancellationToken);
                 var paymentClient = httpClientFactory.CreateClient("Payments");
 
-                using var paymentResponse = await paymentClient.GetAsync(
-                    $"payments/attempts/{attemptId}", cancellationToken);
+                using var paymentRquest = new HttpRequestMessage(HttpMethod.Get,
+                    $"payments/attempts/{attemptId}");
+
+                paymentRquest.Headers.Authorization =
+                    new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", accessToken);
+
+                using var paymentResponse = await paymentClient.SendAsync(paymentRquest, cancellationToken);
 
                 if (paymentResponse.StatusCode == System.Net.HttpStatusCode.NotFound)
                 {
@@ -159,7 +176,6 @@ public static class OrderEnpoints
                 UPDATE "Orders"
                 SET "PaymentStatus" = {(int)OrderPaymentStatus.Paid}
                 WHERE "Id" = {orderId}
-                AND "CustomerId" = {fixedCustomerId}
                 AND "Status" = {(int)OrderStatus.Confirmed}
                 AND "PaymentStatus" = {(int)OrderPaymentStatus.Unpaid}
                 """, cancellationToken);
@@ -177,6 +193,34 @@ public static class OrderEnpoints
             }
 
             return Results.Conflict("Order no longer satisfies the conditions required to mark payment as paid.");
-        });
+        }).RequireAuthorization("PaymentsOrderVerify");
+
+        app.MapGet("/internal/orders/{orderId:guid}/payment-details", async (Guid orderId,
+            OrdersDbContext db,
+            CancellationToken cancellationToken) =>
+        {
+            var order = await db.Orders
+                .AsNoTracking()
+                .Where(o => o.Id == orderId)
+                .Select(o => new
+                {
+                    o.Id,
+                    o.Status,
+                    o.CustomerId,
+                    Lines = o.Lines.Select(line => new
+                    {
+                        line.Quantity,
+                        line.UnitPrice,
+                        line.Currency
+                    })
+                })
+                .SingleOrDefaultAsync(cancellationToken);
+
+            if(order is null)
+            {
+                return Results.NotFound();
+            }
+            return Results.Ok(order);
+        }).RequireAuthorization("PaymentsOrderRead");
     } 
 }

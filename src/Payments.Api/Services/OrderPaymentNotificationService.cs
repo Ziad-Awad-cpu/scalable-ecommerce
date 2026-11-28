@@ -8,11 +8,13 @@ namespace Payments.Api.Services;
 
 public sealed class OrderPaymentNotificationService(
     PaymentsDbContext db,
-    IHttpClientFactory httpClientFactory)
+    IHttpClientFactory httpClientFactory,
+    ServiceTokenProvider serviceTokenProvider)
 {
     public async Task NotifyAsync(
         PaymentAttempt attempt,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken
+        )
     {
         // Only succeeded attempts need order verification; skip if already marked notified.
         if (attempt.Status != PaymentAttemptStatus.Succeeded ||
@@ -21,12 +23,18 @@ public sealed class OrderPaymentNotificationService(
             return;
         }
 
+        var accessToken = await serviceTokenProvider.GetTokenAsync(cancellationToken);
+
         using var client = httpClientFactory.CreateClient("Orders");
-       // Create the pre - configured "Orders" client and trigger the idempotent verify endpoint.
-        using var response = await client.PostAsync(
-            $"orders/{attempt.OrderId}/payments/{attempt.Id}/verify",
-            content: null,
-            cancellationToken: cancellationToken);
+
+        using var request = new HttpRequestMessage(
+             HttpMethod.Post,
+             $"orders/{attempt.OrderId}/payments/{attempt.Id}/verify");
+
+        request.Headers.Authorization =
+            new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", accessToken);
+
+        using var response = await client.SendAsync(request, cancellationToken);
 
         // Require a 2xx response before recording notification success so transient failures
         // or conflicts remain eligible for retry by the caller or reconciliation worker.
