@@ -1,11 +1,18 @@
 using Microsoft.EntityFrameworkCore;
 using Orders.Api.Contracts;
 using Orders.Api.Data;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+
 namespace Orders.Api.Services;
 
-public sealed class OrderStockService(OrdersDbContext db, IHttpClientFactory httpClientFactory)
+public sealed class OrderStockService(OrdersDbContext db, IHttpClientFactory httpClientFactory, 
+    ServiceTokenProvider serviceTokenProvider)
+
 {
-    public async Task<IResult> ReserveStockAsync(Order order)
+    public async Task<IResult> ReserveStockAsync(
+        Order order,
+        CancellationToken cancellationToken = default)
     {
         if(order.Status == OrderStatus.Confirmed)
         {
@@ -31,10 +38,19 @@ public sealed class OrderStockService(OrdersDbContext db, IHttpClientFactory htt
 
         try
         {
+            var accessToken = await serviceTokenProvider.GetTokenAsync(cancellationToken);
+
             using var inventoryClient = httpClientFactory.CreateClient("Inventory");
-            using var inventoryResponse = await inventoryClient.PostAsJsonAsync(
-                "stock/reservations",
-                reservationRequest
+            using var request = new HttpRequestMessage(HttpMethod.Post, "stock/reservations")
+            {
+                Content = JsonContent.Create(reservationRequest)
+            };
+
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+
+            using var inventoryResponse = await inventoryClient.SendAsync(
+                request,
+                cancellationToken
                 );
 
             if (inventoryResponse.IsSuccessStatusCode)
@@ -45,9 +61,9 @@ public sealed class OrderStockService(OrdersDbContext db, IHttpClientFactory htt
                         SET "Status" = {(int)OrderStatus.Confirmed}
                         WHERE "Id" = {order.Id}
                         AND "Status" = {(int)OrderStatus.PendingStock};
-                    """);
+                    """, cancellationToken);
 
-                await db.Entry(order).ReloadAsync();
+                await db.Entry(order).ReloadAsync(cancellationToken);
 
                 if (order.Status == OrderStatus.Rejected)
                 {
@@ -72,9 +88,9 @@ public sealed class OrderStockService(OrdersDbContext db, IHttpClientFactory htt
                     SET "Status" = {(int)OrderStatus.Rejected}
                     WHERE "Id" = {order.Id}
                     AND "Status" = {(int)OrderStatus.PendingStock}
-                    """);
+                    """, cancellationToken);
 
-                await db.Entry(order).ReloadAsync();
+                await db.Entry(order).ReloadAsync(cancellationToken);
 
                     return Results.Json(new
                     {
@@ -102,7 +118,7 @@ public sealed class OrderStockService(OrdersDbContext db, IHttpClientFactory htt
                 status = order.Status
             }, statusCode: StatusCodes.Status502BadGateway);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             return Results.Json(new
             {

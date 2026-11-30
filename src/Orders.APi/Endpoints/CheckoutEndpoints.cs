@@ -5,6 +5,7 @@ using Orders.Api.Data;
 using Orders.Api.Services;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication;
+using System.Runtime.InteropServices;
 namespace Orders.Api.Endpoints;
 
 public static class CheckoutEndpoints
@@ -209,7 +210,8 @@ public static class CheckoutEndpoints
 
 
         app.MapPost("/checkout/quotes/{quoteId:guid}/confirm", async (Guid quoteId, OrdersDbContext db, 
-            IHttpClientFactory httpClientFactory, OrderStockService orderStockService, ClaimsPrincipal user) =>
+            IHttpClientFactory httpClientFactory, OrderStockService orderStockService,
+            ClaimsPrincipal user, CancellationToken cancellationToken) =>
         {
 
             if (!Guid.TryParse(user.FindFirst("sub")?.Value, out var customerId))
@@ -229,7 +231,7 @@ public static class CheckoutEndpoints
                
             if (existingOrder is not null)
             {
-                return await orderStockService.ReserveStockAsync(existingOrder);
+                return await orderStockService.ReserveStockAsync(existingOrder, cancellationToken);
             }
 
             if (quote.Status != QuoteStatus.Pending)
@@ -304,7 +306,7 @@ public static class CheckoutEndpoints
 
                 if (savedOrder is not null)
                 {
-                    return await orderStockService.ReserveStockAsync(savedOrder);
+                    return await orderStockService.ReserveStockAsync(savedOrder, cancellationToken);
                 }
 
                 return Results.Conflict("Quote has expired or is no longer pending.");
@@ -351,10 +353,10 @@ public static class CheckoutEndpoints
                 var savedOrder = await db.Orders.Include(o => o.Lines).SingleAsync(o =>
                     o.CheckoutQuoteId == quoteId && o.CustomerId == customerId);
 
-                return await orderStockService.ReserveStockAsync(savedOrder); 
+                return await orderStockService.ReserveStockAsync(savedOrder, cancellationToken); 
             }
 
-            return await orderStockService.ReserveStockAsync(order);
+            return await orderStockService.ReserveStockAsync(order, cancellationToken);
         }).RequireAuthorization(); ;
 
 

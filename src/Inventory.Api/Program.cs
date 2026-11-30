@@ -2,6 +2,9 @@ using Inventory.Api.Data;
 using Inventory.Api.Contracts;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using System.Security.Claims;
+
 var builder = WebApplication.CreateBuilder(args);
 var connectionString = builder.Configuration.GetConnectionString("Inventory")
     ?? throw new InvalidOperationException("Missing Inventory connection string.");
@@ -9,7 +12,39 @@ var connectionString = builder.Configuration.GetConnectionString("Inventory")
 builder.Services.AddDbContext<InventoryDbContext>(options =>
     options.UseNpgsql(connectionString));
 
+builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(options => {
+        options.Authority = "http://localhost:8080/realms/ecommerce";
+        options.Audience = "inventory-api";
+        options.MapInboundClaims = false;
+
+        // Allow HTTP metadata only during local development.
+        options.RequireHttpsMetadata = !builder.Environment.IsDevelopment();
+    });
+
+builder.Services.AddAuthorization(options => {
+    options.AddPolicy("OrdersInventoryReserve", policy =>
+    {
+        policy.RequireAuthenticatedUser();
+        policy.RequireClaim("azp", "orders-service");
+        policy.RequireClaim("inventory_reservation_permission", "inventory.reserve");
+    });
+});
+
+builder.Services.AddAuthorization(options => {
+    options.AddPolicy("OrdersInventoryRelease", policy =>
+    {
+        policy.RequireAuthenticatedUser();
+        policy.RequireClaim("azp", "orders-service");
+        policy.RequireClaim("inventory_release_permission", "inventory.release");
+    });
+});
+
 var app = builder.Build();
+
+app.UseAuthentication();
+
+app.UseAuthorization();
 
 app.MapGet("/", () => "Inventory API");
 
@@ -159,7 +194,8 @@ app.MapPost("/stock/reservations", async (CreateStockReservationRequest request,
     await transaction.CommitAsync();
 
     return Results.Ok(new { reservationId = reservation.Id });
-});
+
+}).RequireAuthorization("OrdersInventoryReserve");
 
 app.MapPost("/stock/reservations/{reservationId:guid}/release", async (Guid reservationId, InventoryDbContext db) =>
 {
@@ -225,5 +261,5 @@ app.MapPost("/stock/reservations/{reservationId:guid}/release", async (Guid rese
         status = "Released"
     });
 
-});
+}).RequireAuthorization("OrdersInventoryRelease");
 app.Run();

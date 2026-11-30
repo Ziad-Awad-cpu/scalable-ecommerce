@@ -953,7 +953,7 @@
                         "notBefore":  0,
                         "bearerOnly":  false,
                         "consentRequired":  false,
-                        "standardFlowEnabled":  true,
+                        "standardFlowEnabled":  false,
                         "implicitFlowEnabled":  false,
                         "directAccessGrantsEnabled":  false,
                         "serviceAccountsEnabled":  true,
@@ -981,7 +981,7 @@
                                                     "id":  "958740ff-8f34-4424-8e1b-0ebb87b270d6",
                                                     "name":  "payments-attempt-read-permission",
                                                     "protocol":  "openid-connect",
-                                                    "protocolMapper":  "oidc-hardcoded-claim-mapper",
+                                                    "protocolMapper":  "oidc-hardcoded-claim-mapper",   
                                                     "consentRequired":  false,
                                                     "config":  {
                                                                    "introspection.token.claim":  "true",
@@ -1008,6 +1008,45 @@
                                                                    "introspection.token.claim":  "true",
                                                                    "included.custom.audience":  "payments-api"
                                                                }
+                                                },
+                                                {
+                                                "name": "inventory-api-audience",
+                                                "protocol": "openid-connect",
+                                                "protocolMapper": "oidc-audience-mapper",
+                                                "consentRequired": false,
+                                                "config": {
+                                                    "included.custom.audience": "inventory-api",
+                                                    "access.token.claim": "true",
+                                                    "id.token.claim": "false"
+                                                }
+                                                },
+                                                {
+                                                "name": "inventory-reserve-permission",
+                                                "protocol": "openid-connect",
+                                                "protocolMapper": "oidc-hardcoded-claim-mapper",
+                                                "consentRequired": false,
+                                                "config": {
+                                                    "claim.name": "inventory_reservation_permission",
+                                                    "claim.value": "inventory.reserve",
+                                                    "jsonType.label": "String",
+                                                    "access.token.claim": "true",
+                                                    "id.token.claim": "false",
+                                                    "userinfo.token.claim": "false"
+                                                }
+                                                },
+                                                {
+                                                "name": "inventory-release-permission",
+                                                "protocol": "openid-connect",
+                                                "protocolMapper": "oidc-hardcoded-claim-mapper",
+                                                "consentRequired": false,
+                                                "config": {
+                                                    "claim.name": "inventory_release_permission",
+                                                    "claim.value": "inventory.release",
+                                                    "jsonType.label": "String",
+                                                    "access.token.claim": "true",
+                                                    "id.token.claim": "false",
+                                                    "userinfo.token.claim": "false"
+                                                }
                                                 }
                                             ],
                         "defaultClientScopes":  [
