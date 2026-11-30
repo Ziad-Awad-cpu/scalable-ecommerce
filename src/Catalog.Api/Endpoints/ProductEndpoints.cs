@@ -83,7 +83,7 @@ public static class ProductEndpoints
 
 
             return Results.Created($"/products/{product.Id}", response);
-        });
+        }).RequireAuthorization("CatalogWrite");
 
         productRoutes.MapPatch("/{id:int}/price", async (int id, UpdateProductPriceRequest request, CatalogDbContext db) =>
         {
@@ -104,7 +104,7 @@ public static class ProductEndpoints
 
             return Results.NoContent(); // 204 No Content HTTP status code
 
-        });
+        }).RequireAuthorization("CatalogWrite");
     }
        
 }

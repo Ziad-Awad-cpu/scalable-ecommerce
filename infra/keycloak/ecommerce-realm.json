@@ -69,6 +69,13 @@
 
                                                    }
                                 },
+
+                                {
+                                    "name": "catalog-admin",
+                                    "description": "Allows product creation and price updates",
+                                    "composite": false,
+                                    "clientRole": false
+                                },
                                 {
                                     "id":  "62a59e15-e058-44a1-94f3-85ec3d272955",
                                     "name":  "default-roles-ecommerce",
@@ -914,6 +921,31 @@
                                                                    "introspection.token.claim":  "true",
                                                                    "included.custom.audience":  "payments-api"
                                                                }
+                                                },
+                                                {
+                                                    "name": "catalog-api-audience",
+                                                    "protocol": "openid-connect",
+                                                    "protocolMapper": "oidc-audience-mapper",
+                                                    "consentRequired": false,
+                                                    "config": {
+                                                        "included.custom.audience": "catalog-api",
+                                                        "access.token.claim": "true",
+                                                        "id.token.claim": "false"
+                                                    }
+                                                    },
+                                                    {
+                                                    "name": "catalog-realm-roles",
+                                                    "protocol": "openid-connect",
+                                                    "protocolMapper": "oidc-usermodel-realm-role-mapper",
+                                                    "consentRequired": false,
+                                                    "config": {
+                                                        "claim.name": "roles",
+                                                        "jsonType.label": "String",
+                                                        "multivalued": "true",
+                                                        "access.token.claim": "true",
+                                                        "id.token.claim": "false",
+                                                        "userinfo.token.claim": "false"
+                                                    }
                                                 }
                                             ],
                         "defaultClientScopes":  [
