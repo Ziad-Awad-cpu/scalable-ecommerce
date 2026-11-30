@@ -12,21 +12,33 @@ public static class CheckoutEndpoints
 {
     public static void MapCheckoutEndpoints(this WebApplication app)
     {
-        app.MapGet("/checkout/preview", async (IHttpClientFactory httpClientFactory) =>
+        app.MapGet("/checkout/preview", async (IHttpClientFactory httpClientFactory,
+            HttpContext httpContext, CancellationToken cancellationToken) =>
         {
             try
             {
+                var accessToken = await httpContext.GetTokenAsync("access_token");
+                
+                if(string.IsNullOrWhiteSpace(accessToken))
+                {
+                    return Results.Unauthorized();
+                }
+
                 var cartClient = httpClientFactory.CreateClient("Cart");
 
-                // connect to Cart Service
-                using var cartResponse = await cartClient.GetAsync("cart/items");
+                using var cartRequest = new HttpRequestMessage(HttpMethod.Get, "cart/items");
 
+                cartRequest.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", accessToken);
+
+                // connect to Cart Service
+                using var cartResponse = await cartClient.SendAsync(cartRequest, cancellationToken);
                 if (!cartResponse.IsSuccessStatusCode)
                 {
                     return Results.StatusCode(502); // Bad Gateway — could not communicate with the cart service
                 }
 
-                var cartItems = await cartResponse.Content.ReadFromJsonAsync<List<CartItemResponse>>();
+                var cartItems = await cartResponse.Content.ReadFromJsonAsync<List<CartItemResponse>>(
+                    cancellationToken: cancellationToken);
 
                 if (cartItems is null)
                 {
@@ -39,13 +51,14 @@ public static class CheckoutEndpoints
                 foreach (var item in cartItems)
                 {
                     // connect to Catalog Service
-                    using var catalogResponse = await catalogClient.GetAsync($"products/{item.ProductId}");
+                    using var catalogResponse = await catalogClient.GetAsync($"products/{item.ProductId}", cancellationToken);
 
                     if (!catalogResponse.IsSuccessStatusCode)
                     {
                         return Results.StatusCode(502); // Catalog failed to provide price info
                     }
-                    var product = await catalogResponse.Content.ReadFromJsonAsync<CatalogProductResponse>();
+                    var product = await catalogResponse.Content.ReadFromJsonAsync<CatalogProductResponse>(
+                        cancellationToken: cancellationToken);
 
                     if (product is null)
                     {
@@ -69,7 +82,7 @@ public static class CheckoutEndpoints
             {
                 return Results.StatusCode(502);
             }
-        });
+        }).RequireAuthorization();
 
 
         app.MapPost("/checkout/quotes", async (IHttpClientFactory httpClientFactory,
