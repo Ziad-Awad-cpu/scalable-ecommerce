@@ -95,4 +95,69 @@ public sealed class CartAuthorizationTests
 
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
     }
+
+    [Fact]
+    public async Task GetCart_WithWrongAudience_ReturnsUnauthorized()
+    {
+        await using var factory = new CartApiFactory();
+        using var client = factory.CreateClient();
+
+        var now = DateTime.UtcNow;
+
+        var token = new JwtSecurityToken(
+            issuer: CartApiFactory.TestIssuer,
+            audience: "payments-api",
+            claims:
+            [
+                new Claim("sub", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+            ],
+            notBefore: now.AddMinutes(-1),
+            expires: now.AddMinutes(5),
+            signingCredentials: new SigningCredentials(
+                CartApiFactory.TestSigningKey,
+                SecurityAlgorithms.HmacSha256));
+
+        var accessToken = new JwtSecurityTokenHandler().WriteToken(token);
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/cart/items");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+
+        using var response = await client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task GetCart_WithWrongSigningKey_ReturnsUnauthorized()
+    {
+        await using var factory = new CartApiFactory();
+        using var client = factory.CreateClient();
+
+        var now = DateTime.UtcNow;
+
+        var untrustedKey = new SymmetricSecurityKey(
+            System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+        var token = new JwtSecurityToken(
+           issuer: CartApiFactory.TestIssuer,
+           audience: CartApiFactory.TestAudience,
+           claims:
+           [
+               new Claim("sub", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+           ],
+           notBefore: now.AddMinutes(-1),
+           expires: now.AddMinutes(5),
+           signingCredentials: new SigningCredentials(
+               untrustedKey,
+               SecurityAlgorithms.HmacSha256));
+
+        var accessToken = new JwtSecurityTokenHandler().WriteToken(token);
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/cart/items");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+
+        using var response = await client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
 }
