@@ -79,6 +79,18 @@ public sealed class CartOwnershipTests
         Assert.Equal(1, itemsAsA.GetArrayLength());
         Assert.Equal(2, itemsAsA[0].GetProperty("productId").GetInt32());
         Assert.Equal(1, itemsAsA[0].GetProperty("quantity").GetInt32());
+
+        // DELETE /cart/items/2 as customer A -> 204 NoContent
+        using var deleteAsAResponse = await clientA.DeleteAsync("/cart/items/2");
+        Assert.Equal(HttpStatusCode.NoContent, deleteAsAResponse.StatusCode);
+
+        // 5. GET /cart/items as customer A -> 200 OK and empty array []
+        using var finalGetAsAResponse = await clientA.GetAsync("/cart/items");
+        Assert.Equal(HttpStatusCode.OK, finalGetAsAResponse.StatusCode);
+
+        var finalItemsAsA = await finalGetAsAResponse.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(JsonValueKind.Array, finalItemsAsA.ValueKind);
+        Assert.Equal(0, finalItemsAsA.GetArrayLength());
     }
 
     public static string CreateToken(Guid customerId)
