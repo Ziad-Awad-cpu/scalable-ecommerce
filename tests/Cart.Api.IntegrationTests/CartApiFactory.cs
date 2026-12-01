@@ -9,7 +9,8 @@ using System.Security.Cryptography;
 using static System.Net.WebRequestMethods;
 namespace Cart.Api.IntegrationTests;
 
-public sealed class CartApiFactory : WebApplicationFactory<Program>
+public sealed class CartApiFactory(string? connectionString = null)
+    : WebApplicationFactory<Program>
 {
     public const string TestIssuer = "https://cart-tests.invalid";
     public const string TestAudience = "cart-api";
@@ -21,6 +22,7 @@ public sealed class CartApiFactory : WebApplicationFactory<Program>
 
         builder.UseSetting(
             "ConnectionStrings:Cart",
+            connectionString ??
             "Host=localhost;Port=1;Database=unused;Username=unused;Password=unused");
 
         builder.ConfigureTestServices(services =>
