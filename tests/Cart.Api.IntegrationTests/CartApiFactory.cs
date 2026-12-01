@@ -27,6 +27,11 @@ public sealed class CartApiFactory(string? connectionString = null)
 
         builder.ConfigureTestServices(services =>
         {
+
+            services.AddHttpClient("Catalog")
+                .ConfigurePrimaryHttpMessageHandler(
+                 () => new StubCatalogHandler());
+
             services.Configure<JwtBearerOptions>(
                 JwtBearerDefaults.AuthenticationScheme,
                 options =>

@@ -93,6 +93,75 @@ public sealed class CartOwnershipTests
         Assert.Equal(0, finalItemsAsA.GetArrayLength());
     }
 
+    [Fact]
+    public async Task AddSameProduct_ForDifferentCustomers_KeepsQuantitiesSeparate()
+    {
+        await using var database = new PostgreSqlBuilder("postgres:17")
+            .Build();
+
+        await database.StartAsync();
+
+        await using var factory =
+            new CartApiFactory(database.GetConnectionString());
+
+        var customerA = Guid.NewGuid();
+        var customerB = Guid.NewGuid();
+
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider
+                .GetRequiredService<CartDbContext>();
+
+            await db.Database.MigrateAsync();
+
+        }
+
+        using var clientA = factory.CreateClient();
+        clientA.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken(customerA));
+
+        using var clientB = factory.CreateClient();
+        clientB.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", CreateToken(customerB));
+
+        // 1. A posts product 2, quantity 2 -> 200 OK
+        using var postA1 = await clientA.PostAsJsonAsync(
+            "/cart/items",
+            new { productId = 2, quantity = 2 });
+        Assert.Equal(HttpStatusCode.OK, postA1.StatusCode);
+
+        // 2. B posts product 2, quantity 5 -> 200 OK
+        using var postB1 = await clientB.PostAsJsonAsync(
+            "/cart/items",
+            new { productId = 2, quantity = 5 });
+        Assert.Equal(HttpStatusCode.OK, postB1.StatusCode);
+
+        // 3. A posts product 2, quantity 1 again -> 200 OK (total for A becomes 3)
+        using var postA2 = await clientA.PostAsJsonAsync(
+            "/cart/items",
+            new { productId = 2, quantity = 1 });
+        Assert.Equal(HttpStatusCode.OK, postA2.StatusCode);
+
+        // 4. GET A's cart -> 200 OK, 1 item, productId = 2, quantity = 3
+        using var getA = await clientA.GetAsync("/cart/items");
+        Assert.Equal(HttpStatusCode.OK, getA.StatusCode);
+
+        var itemsA = await getA.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(JsonValueKind.Array, itemsA.ValueKind);
+        Assert.Equal(1, itemsA.GetArrayLength());
+        Assert.Equal(2, itemsA[0].GetProperty("productId").GetInt32());
+        Assert.Equal(3, itemsA[0].GetProperty("quantity").GetInt32());
+
+        // 5. GET B's cart -> 200 OK, 1 item, productId = 2, quantity = 5
+        using var getB = await clientB.GetAsync("/cart/items");
+        Assert.Equal(HttpStatusCode.OK, getB.StatusCode);
+
+        var itemsB = await getB.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(JsonValueKind.Array, itemsB.ValueKind);
+        Assert.Equal(1, itemsB.GetArrayLength());
+        Assert.Equal(2, itemsB[0].GetProperty("productId").GetInt32());
+        Assert.Equal(5, itemsB[0].GetProperty("quantity").GetInt32());
+    }
+
     public static string CreateToken(Guid customerId)
     {
         var now = DateTime.UtcNow;
