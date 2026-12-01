@@ -161,3 +161,5 @@ app.MapDelete("/cart/items/{productId:int}", async(int productId, CartDbContext 
 }).RequireAuthorization();
 
 app.Run();
+
+public partial class Program { }
