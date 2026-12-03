@@ -22,6 +22,19 @@ namespace Payments.Api.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("Payments.Api.Data.OrderPaymentGate", b =>
+                {
+                    b.Property<Guid>("OrderId")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("IsClosed")
+                        .HasColumnType("boolean");
+
+                    b.HasKey("OrderId");
+
+                    b.ToTable("OrderPaymentGates", (string)null);
+                });
+
             modelBuilder.Entity("Payments.Api.Data.PaymentAttempt", b =>
                 {
                     b.Property<Guid>("Id")

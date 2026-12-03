@@ -8,6 +8,8 @@ public sealed class PaymentsDbContext(DbContextOptions <PaymentsDbContext> optio
 
     public DbSet<SimulatedCharge> SimulatedCharges => Set<SimulatedCharge>();
 
+    public DbSet<OrderPaymentGate> OrderPaymentGates => Set<OrderPaymentGate>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<PaymentAttempt>(entity =>
@@ -34,6 +36,13 @@ public sealed class PaymentsDbContext(DbContextOptions <PaymentsDbContext> optio
             entity.Property(charge => charge.Currency).HasMaxLength(3);
             entity.ToTable(table =>
             table.HasCheckConstraint("CK_SimulatedCharges_Amount_Positive", "\"Amount\" > 0"));
+        });
+
+        modelBuilder.Entity<OrderPaymentGate>(entity =>
+        {
+            entity.ToTable("OrderPaymentGates");
+            entity.HasKey(gate => gate.OrderId);
+            entity.Property(gate => gate.OrderId).ValueGeneratedNever();
         });
     }
 }

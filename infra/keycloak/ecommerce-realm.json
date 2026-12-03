@@ -1079,6 +1079,20 @@
                                                     "id.token.claim": "false",
                                                     "userinfo.token.claim": "false"
                                                 }
+                                                },
+                                                {
+                                                "name": "payments-close-gate-permission",
+                                                "protocol": "openid-connect",
+                                                "protocolMapper": "oidc-hardcoded-claim-mapper",
+                                                "consentRequired": false,
+                                                "config": {
+                                                    "claim.name": "payment_gate_permission",
+                                                    "claim.value": "payments.close-gate",
+                                                    "jsonType.label": "String",
+                                                    "access.token.claim": "true",
+                                                    "id.token.claim": "false",
+                                                    "userinfo.token.claim": "false"
+                                                }
                                                 }
                                             ],
                         "defaultClientScopes":  [

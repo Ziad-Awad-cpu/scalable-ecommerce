@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ValueGeneration.Internal;
 using Npgsql;
@@ -6,8 +7,9 @@ using Payments.Api.Data;
 using Payments.Api.Providers;
 using Payments.Api.Services;
 using Payments.Api.Workers;
-using Microsoft.AspNetCore.Authentication.JwtBearer;
+using System.Runtime.Intrinsics.Arm;
 using System.Security.Claims;
+using static System.Runtime.InteropServices.JavaScript.JSType;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -57,6 +59,15 @@ builder.Services.AddAuthorization(options => {
         policy.RequireClaim("azp", "orders-service");
         policy.RequireClaim("permission", "payments.attempt-read");
     });
+});
+
+builder.Services.AddAuthorization(options =>
+{
+    options.AddPolicy("OrdersPaymentGateClose", policy => {
+        policy.RequireAuthenticatedUser();
+        policy.RequireClaim("azp", "orders-service");
+        policy.RequireClaim("payment_gate_permission", "payments.close-gate");
+    });    
 });
 
 var app = builder.Build();
@@ -232,17 +243,50 @@ app.MapPost("/payments/attempts", async (
             Status = PaymentAttemptStatus.Pending,
             CreatedAtUtc = DateTimeOffset.UtcNow
         };
-        
-       try
+
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+        try
         {
+            // Create an open gate if this order doesn't have one.
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                    INSERT INTO "OrderPaymentGates" ("OrderId", "IsClosed")
+                    VALUES ({request.OrderId}, FALSE)
+                    ON CONFLICT ("OrderId") DO NOTHING
+                    """, cancellationToken);
+
+            // Lock the gate until this transaction commits or rolls back.
+            var gate = await db.OrderPaymentGates
+                .FromSqlInterpolated($"""
+                SELECT *
+                FROM "OrderPaymentGates"
+                WHERE "OrderId" = {request.OrderId}
+                FOR UPDATE
+                """)
+                .AsNoTracking()
+                .SingleAsync(cancellationToken);
+
+            if (gate.IsClosed)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+
+                return Results.Conflict(
+                    "Payments are closed for this order.");
+            }
+
             db.PaymentAttempts.Add(existingAttempt);
             await db.SaveChangesAsync(cancellationToken);
+
+            // Commit immediately so the Pending attempt is saved and the FOR UPDATE lock is released
+            await transaction.CommitAsync(cancellationToken);
         }
 
         catch (DbUpdateException ex) when(ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation } pgEx &&
         (string.Equals(pgEx.ConstraintName, "PK_PaymentAttempts", StringComparison.OrdinalIgnoreCase) ||
          string.Equals(pgEx.ConstraintName, "IX_PaymentAttempts_OrderId", StringComparison.OrdinalIgnoreCase)))
         {
+            // Roll back the aborted Postgres transaction before running any recovery queries
+            await transaction.RollbackAsync(cancellationToken);
             db.ChangeTracker.Clear();
 
             existingAttempt = await db.PaymentAttempts
@@ -314,4 +358,72 @@ app.MapGet("/payments/attempts/{attemptId:guid}", async (Guid attemptId, Payment
     });
 }).RequireAuthorization("OrdersPaymentAttemptRead");
 
+app.MapPost("/internal/orders/{orderId:guid}/payment-gate/close", async (Guid orderId, PaymentsDbContext db,
+    CancellationToken cancellationToken) =>
+{
+    if(orderId == Guid.Empty)
+    {
+        return Results.BadRequest("Order id cannot be empty");
+    }
+
+    await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+    // Create an open gate if this order doesn't have one.
+    await db.Database.ExecuteSqlInterpolatedAsync($""" 
+        INSERT INTO "OrderPaymentGates" ("OrderId", "IsClosed")
+        VALUES ({orderId}, FALSE)
+        ON CONFLICT ("OrderId") 
+        DO NOTHING
+        """, cancellationToken);
+
+    // Lock the gate until this transaction commits or rolls back.
+    var gate = await db.OrderPaymentGates
+        .FromSqlInterpolated($"""
+                SELECT *
+                FROM "OrderPaymentGates"
+                WHERE "OrderId" = {orderId}
+                FOR UPDATE
+                """)
+        .AsNoTracking()
+        .SingleAsync(cancellationToken);
+
+    if (gate.IsClosed)
+    {
+        await transaction.CommitAsync(cancellationToken);
+        return Results.Ok(new { orderId, isClosed = true });
+
+    }
+
+    // Check for any Pending or Succeeded payment attempt for this order
+    var hasActiveOrSucceededAttempt = await db.PaymentAttempts
+    .AnyAsync(
+        a => a.OrderId == orderId &&
+        (a.Status == PaymentAttemptStatus.Pending ||
+        a.Status == PaymentAttemptStatus.Succeeded), cancellationToken);
+
+    // If one exists -> roll back and return 409
+    if (hasActiveOrSucceededAttempt)
+    {
+        await transaction.RollbackAsync(cancellationToken);
+        return Results.Conflict(new
+        {
+            orderId,
+            message = "Cannot close payment gate while a payment attempt is pending or succeeded."
+        });
+    }
+
+    // Otherwise->mark closed, save, commit, and return 200
+    await db.Database.ExecuteSqlInterpolatedAsync($"""
+    UPDATE "OrderPaymentGates"
+    SET "IsClosed" = TRUE
+    WHERE "OrderId" = {orderId}
+    """, cancellationToken);
+
+    await transaction.CommitAsync(cancellationToken);
+
+    return Results.Ok(new { orderId, isClosed = true });
+
+}).RequireAuthorization("OrdersPaymentGateClose");
+
 app.Run();
+public partial class Program { }
