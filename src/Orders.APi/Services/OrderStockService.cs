@@ -30,6 +30,22 @@ public sealed class OrderStockService(OrdersDbContext db, IHttpClientFactory htt
                 status = order.Status
             }, statusCode: StatusCodes.Status409Conflict);
         }
+        if (order.Status == OrderStatus.PendingCancellation)
+        {
+            return Results.Json(
+                new { orderId = order.Id, status = order.Status },
+                statusCode: StatusCodes.Status202Accepted);
+        }
+
+        if (order.Status != OrderStatus.PendingStock)
+        {
+            // Cancelled orders and any other state cannot reserve stock.
+            return Results.Conflict(new
+            {
+                orderId = order.Id,
+                status = order.Status
+            });
+        }
         var reservationRequest = new CreateStockReservationRequest(
         order.Id,
         order.Lines

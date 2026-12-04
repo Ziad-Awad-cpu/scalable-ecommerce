@@ -1,8 +1,9 @@
-using Inventory.Api.Data;
 using Inventory.Api.Contracts;
+using Inventory.Api.Data;
+using Inventory.Api.Services;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
-using Microsoft.AspNetCore.Authentication.JwtBearer;
 using System.Security.Claims;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -39,6 +40,8 @@ builder.Services.AddAuthorization(options => {
         policy.RequireClaim("inventory_release_permission", "inventory.release");
     });
 });
+
+builder.Services.AddScoped<ReservationReleaseService>();
 
 var app = builder.Build();
 
@@ -197,69 +200,39 @@ app.MapPost("/stock/reservations", async (CreateStockReservationRequest request,
 
 }).RequireAuthorization("OrdersInventoryReserve");
 
-app.MapPost("/stock/reservations/{reservationId:guid}/release", async (Guid reservationId, InventoryDbContext db) =>
-{
-    var reservation = await db.StockReservations
-    .AsNoTracking()
-    .Include(r => r.Lines)
-    .SingleOrDefaultAsync(r => r.Id == reservationId);
 
-    if(reservation is null)
+app.MapPost("/stock/reservations/{reservationId:guid}/release", async (Guid reservationId,
+    ReservationReleaseService releaseService,
+    CancellationToken cancellationToken) =>{
+
+        return await releaseService.ReleaseAsync(reservationId, cancellationToken);
+}).RequireAuthorization("OrdersInventoryRelease");
+
+
+app.MapPost("/stock/reservations/by-order/{orderId:guid}/release", async (Guid orderId,
+    ReservationReleaseService releaseService,
+    CancellationToken cancellationToken, InventoryDbContext db) =>
+{
+    // Reject an empty orderId with 400
+    if (orderId == Guid.Empty) 
+    {
+        return Results.BadRequest();
+    }
+
+    // Find the reservation ID using its unique OrderId (projected to Guid?).
+    var reservationId = await db.StockReservations
+    .AsNoTracking()
+    .Where(r => r.OrderId == orderId)
+    .Select(r => (Guid?)r.Id)
+    .SingleOrDefaultAsync(cancellationToken);
+
+    // Return 404 if no reservation exists
+    if(reservationId is null)
     {
         return Results.NotFound();
     }
 
-    if(reservation.Status == ReservationStatus.Released)
-    {
-        return Results.Ok(new
-        {
-            reservationId = reservation.Id,
-            status = "Released"
-        });
-    }
-    await using var transaction = await db.Database.BeginTransactionAsync();
-
-    var claimedRows = await db.Database.ExecuteSqlInterpolatedAsync($""" 
-        UPDATE "StockReservations"
-        SET "Status" = {(int)ReservationStatus.Released}
-        WHERE "Id" = {reservationId}
-        AND "Status" = {(int)ReservationStatus.Active}
-        """);
-
-    if (claimedRows == 0)
-    {
-        await transaction.RollbackAsync();
-
-        return Results.Ok(new
-        {
-            reservationId,
-            status = "Released"
-        });
-    }
-
-    foreach(var line in reservation.Lines.OrderBy(line => line.ProductId))
-    {
-        var updatedRows = await db.Database.ExecuteSqlInterpolatedAsync($""" 
-            UPDATE "StockItems" 
-            SET "ReservedQuantity" = "ReservedQuantity" - {line.Quantity}
-            WHERE "ProductId" = {line.ProductId}
-            AND "ReservedQuantity" >= {line.Quantity};
-            """);
-
-        if(updatedRows != 1)
-        {
-            await transaction.RollbackAsync();
-
-            return Results.Conflict(
-                "Stock quantities are inconsistent. Reservation was not released.");
-        }
-    }
-    await transaction.CommitAsync();
-    return Results.Ok(new
-    {
-        reservationId,
-        status = "Released"
-    });
+    return await releaseService.ReleaseAsync(reservationId.Value, cancellationToken);
 
 }).RequireAuthorization("OrdersInventoryRelease");
 app.Run();

@@ -2,7 +2,9 @@ using Microsoft.EntityFrameworkCore;
 using Orders.Api.Contracts;
 using Orders.Api.Data;
 using Orders.Api.Services;
+using System.Net.NetworkInformation;
 using System.Security.Claims;
+using static System.Runtime.InteropServices.JavaScript.JSType;
 namespace Orders.Api.Endpoints;
 
 public static class OrderEnpoints
@@ -222,5 +224,100 @@ public static class OrderEnpoints
             }
             return Results.Ok(order);
         }).RequireAuthorization("PaymentsOrderRead");
-    } 
+
+        app.MapPost("/orders/{orderId:guid}/cancel", async (Guid orderId,
+            OrdersDbContext db,
+            ClaimsPrincipal user,
+            OrderCancellationService cancellationService,
+            CancellationToken cancellationToken) =>
+        {
+            // Parse the customer’s sub; invalid GUID → 403.
+            if (!Guid.TryParse(user.FindFirst("sub")?.Value, out var customerId))
+            {
+                return Results.Forbid();
+            }
+
+            // Load the order using both order ID and customer ID; missing → 404.
+            var order = await db.Orders
+                     .Where(o => o.Id == orderId && o.CustomerId == customerId)
+                     .Select(o => new
+                     {
+                         o.Id,
+                         o.CreatedAtUtc,
+                         o.Status,
+                         o.PaymentStatus,
+                     })
+                     .FirstOrDefaultAsync(cancellationToken);
+
+            if (order is null)
+            {
+                return Results.NotFound();
+            }
+
+            // Already Cancelled → 200, returning order ID and status
+            if(order.Status == OrderStatus.Cancelled)
+            {
+                return Results.Ok(new { orderId = order.Id, status = order.Status });
+            }
+
+            // Already PendingCancellation → 202, returning order ID and status.
+            if (order.Status == OrderStatus.PendingCancellation)
+            {
+                return await cancellationService.ProcessAsync(
+                    orderId, cancellationToken);
+            }
+
+            //Any other state except Confirmed, or payment already Paid → 409
+            if (order.Status != OrderStatus.Confirmed || order.PaymentStatus == OrderPaymentStatus.Paid)
+            {
+                return Results.Conflict(new { orderId = order.Id, status = order.Status });
+            }
+
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE "Orders"
+                SET "Status" = {(int)OrderStatus.PendingCancellation}
+                WHERE "Id" = {orderId}
+                    AND "CustomerId" = {customerId}
+                    AND "Status" = {(int)OrderStatus.Confirmed}
+                    AND "PaymentStatus" = {(int)OrderPaymentStatus.Unpaid}
+                """, cancellationToken);
+
+            // Reload the order before deciding the response.
+            var updatedOrder = await db.Orders
+                .AsNoTracking()
+                .Where(o => o.Id == orderId && o.CustomerId == customerId)
+                .Select(o => new
+                {
+                    o.Id,
+                    o.Status
+                })
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (updatedOrder is null)
+            {
+                return Results.NotFound();
+            }
+
+            if (updatedOrder.Status == OrderStatus.PendingCancellation)
+            {
+                return await cancellationService.ProcessAsync(
+                    orderId, cancellationToken);
+            }
+
+            if (updatedOrder.Status == OrderStatus.Cancelled)
+            {
+                return Results.Ok(new
+                {
+                    orderId = updatedOrder.Id,
+                    status = updatedOrder.Status
+                });
+            }
+
+            return Results.Conflict(new
+            {
+                orderId = updatedOrder.Id,
+                status = updatedOrder.Status
+            });
+        }).RequireAuthorization();
+    }
 }

@@ -52,6 +52,10 @@ builder.Services.AddScoped<OrderStockService>();
 
 builder.Services.AddHostedService<PendingStockWorker>();
 
+builder.Services.AddScoped<OrderCancellationService>();
+
+builder.Services.AddHostedService<PendingCancellationWorker>();
+
 builder.Services
     .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     .AddJwtBearer(options =>

@@ -395,23 +395,27 @@ app.MapPost("/internal/orders/{orderId:guid}/payment-gate/close", async (Guid or
     }
 
     // Check for any Pending or Succeeded payment attempt for this order
-    var hasActiveOrSucceededAttempt = await db.PaymentAttempts
-    .AnyAsync(
-        a => a.OrderId == orderId &&
-        (a.Status == PaymentAttemptStatus.Pending ||
-        a.Status == PaymentAttemptStatus.Succeeded), cancellationToken);
+    var blockingStatus = await db.PaymentAttempts
+       .Where(a => a.OrderId == orderId &&
+           (a.Status == PaymentAttemptStatus.Pending ||
+            a.Status == PaymentAttemptStatus.Succeeded))
+       .Select(a => (PaymentAttemptStatus?)a.Status)
+       .SingleOrDefaultAsync(cancellationToken);
 
-    // If one exists -> roll back and return 409
-    if (hasActiveOrSucceededAttempt)
+    if(blockingStatus is not null)
     {
+        var reason = blockingStatus.Value switch {
+            PaymentAttemptStatus.Pending => "PaymentPending",
+            PaymentAttemptStatus.Succeeded => "PaymentSucceeded",
+            _ => throw new InvalidOperationException($"Unexpected blocking status: {blockingStatus.Value}")
+        };
         await transaction.RollbackAsync(cancellationToken);
-        return Results.Conflict(new
-        {
+        return Results.Conflict(new {
             orderId,
-            message = "Cannot close payment gate while a payment attempt is pending or succeeded."
+            reason
         });
-    }
 
+    }
     // Otherwise->mark closed, save, commit, and return 200
     await db.Database.ExecuteSqlInterpolatedAsync($"""
     UPDATE "OrderPaymentGates"
