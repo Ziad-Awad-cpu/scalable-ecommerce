@@ -260,7 +260,7 @@ public static class OrderEnpoints
                 return Results.Ok(new { orderId = order.Id, status = order.Status });
             }
 
-            // Already PendingCancellation → 202, returning order ID and status.
+            // Already PendingCancellation → retry cancellation processing.
             if (order.Status == OrderStatus.PendingCancellation)
             {
                 return await cancellationService.ProcessAsync(

@@ -6,8 +6,10 @@
     <Project Path="src/Orders.Api/Orders.Api.csproj" />
     <Project Path="src/Payments.Api/Payments.Api.csproj" />
   </Folder>
+  <Folder Name="/src/Orders.APi/" />
   <Folder Name="/tests/">
     <Project Path="tests/Cart.Api.IntegrationTests/Cart.Api.IntegrationTests.csproj" />
+    <Project Path="tests/Orders.Api.IntegrationTests/Orders.Api.IntegrationTests.csproj" />
     <Project Path="tests/Payments.Api.IntegrationTests/Payments.Api.IntegrationTests.csproj" />
   </Folder>
 </Solution>

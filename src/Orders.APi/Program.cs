@@ -99,3 +99,4 @@ app.MapGet("/", () => "Hello World!");
 app.MapCheckoutEndpoints();
 app.MapOrderEndpoints();
 app.Run();
+public partial class Program { }
