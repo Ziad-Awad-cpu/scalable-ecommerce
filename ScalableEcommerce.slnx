@@ -2,11 +2,12 @@
   <Folder Name="/src/">
     <Project Path="src/Cart.Api/Cart.Api.csproj" />
     <Project Path="src/Catalog.Api/Catalog.Api.csproj" />
+    <Project Path="src/Ecommerce.Contracts/Ecommerce.Contracts.csproj" />
     <Project Path="src/Inventory.Api/Inventory.Api.csproj" />
+    <Project Path="src/Notifications.Worker/Notifications.Worker.csproj" />
     <Project Path="src/Orders.Api/Orders.Api.csproj" />
     <Project Path="src/Payments.Api/Payments.Api.csproj" />
   </Folder>
-  <Folder Name="/src/Orders.APi/" />
   <Folder Name="/tests/">
     <Project Path="tests/Cart.Api.IntegrationTests/Cart.Api.IntegrationTests.csproj" />
     <Project Path="tests/Orders.Api.IntegrationTests/Orders.Api.IntegrationTests.csproj" />

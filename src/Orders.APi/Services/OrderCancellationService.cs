@@ -5,7 +5,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
-
+using Ecommerce.Contracts.Orders;
 namespace Orders.Api.Services;
 
 public sealed class OrderCancellationService(OrdersDbContext db,
@@ -23,7 +23,7 @@ ServiceTokenProvider serviceTokenProvider)
                  .Select(o => new
                  {
                      o.Id,
-                     o.CreatedAtUtc,
+                     o.CustomerId,
                      o.Status,
                      o.PaymentStatus,
                  })
@@ -46,9 +46,10 @@ ServiceTokenProvider serviceTokenProvider)
             return Results.Conflict();
         }
 
-        // Inside a communication try, obtain Orders’ service token
+        
         try
         {
+            // Obtain Orders' service token for downstream internal calls.
             var accessToken = await serviceTokenProvider.GetTokenAsync(cancellationToken);
 
             var paymentClient = httpClientFactory.CreateClient("Payments");
@@ -116,14 +117,42 @@ ServiceTokenProvider serviceTokenProvider)
                         statusCode: StatusCodes.Status502BadGateway);
                 }
 
-                // Inventory has confirmed release. Finalize cancellation.
-                await db.Database.ExecuteSqlInterpolatedAsync($"""
+                await using var transaction = await db.Database
+                    .BeginTransactionAsync(cancellationToken);
+
+                var rowsAffected = await db.Database.ExecuteSqlInterpolatedAsync($"""
                     UPDATE "Orders"
                     SET "Status" = {(int)OrderStatus.Cancelled}
                     WHERE "Id" = {orderId}
                         AND "Status" = {(int)OrderStatus.PendingCancellation}
                         AND "PaymentStatus" = {(int)OrderPaymentStatus.Unpaid}
                     """, cancellationToken);
+
+                if(rowsAffected == 1)
+                {
+                    var cancelledAtUtc = DateTimeOffset.UtcNow;
+                    cancelledAtUtc = cancelledAtUtc.AddTicks(
+                        -(cancelledAtUtc.Ticks % 10));
+
+                    var orderCancelledEvent = new OrderCancelled(
+                        EventId: Guid.NewGuid(),
+                        OrderId: orderId,
+                        CustomerId: order.CustomerId,
+                        CancelledAtUtc: cancelledAtUtc);
+
+                    var outboxMessage = new OutboxMessage
+                    {
+                        Id = orderCancelledEvent.EventId,
+                        Type = "orders.order-cancelled.v1",
+                        Payload = JsonSerializer.Serialize(orderCancelledEvent),
+                        OccurredAtUtc = cancelledAtUtc
+                    };
+
+                    db.OutboxMessages.Add(outboxMessage);
+
+                    await db.SaveChangesAsync(cancellationToken);
+                }
+                await transaction.CommitAsync(cancellationToken);
 
                 // Return the actual persisted state.
                 var updatedOrder = await db.Orders
