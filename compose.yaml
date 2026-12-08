@@ -87,6 +87,40 @@ services:
     depends_on:
       keycloak-db:
         condition: service_healthy
+
+  rabbitmq:
+    image: rabbitmq:4-management
+    hostname: ecommerce-rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USERNAME:?Set RABBITMQ_USERNAME}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD}
+    ports:
+      - "127.0.0.1:5672:5672"
+      - "127.0.0.1:15672:15672"
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  notifications-db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: notifications
+      POSTGRES_USER: notifications
+      POSTGRES_PASSWORD: notifications-local-dev
+    ports:
+      - "127.0.0.1:5438:5432"
+    volumes:
+      - notifications-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U notifications -d notifications"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 volumes:
   catalog-data:
   cart-data:
@@ -94,4 +128,7 @@ volumes:
   inventory-data:
   payments-data:
   keycloak-data:
+  notifications-data:
+  rabbitmq-data:
+
  

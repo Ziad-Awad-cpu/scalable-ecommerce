@@ -56,6 +56,10 @@ builder.Services.AddScoped<OrderCancellationService>();
 
 builder.Services.AddHostedService<PendingCancellationWorker>();
 
+builder.Services.AddSingleton<IOrderEventPublisher, RabbitMqOrderEventPublisher>();
+
+builder.Services.AddHostedService<OutboxPublisherWorker>();
+
 builder.Services
     .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     .AddJwtBearer(options =>

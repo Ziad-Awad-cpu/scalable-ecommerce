@@ -42,7 +42,8 @@ public sealed class OrdersApiFactory(string? connectionString = null)
             var workers = services.Where(descriptor =>
                 descriptor.ServiceType == typeof(IHostedService) &&
                 (descriptor.ImplementationType == typeof(PendingStockWorker) ||
-                 descriptor.ImplementationType == typeof(PendingCancellationWorker)))
+                 descriptor.ImplementationType == typeof(PendingCancellationWorker ) ||
+                  descriptor.ImplementationType == typeof(OutboxPublisherWorker)))
                 .ToList();
 
             foreach (var worker in workers)
