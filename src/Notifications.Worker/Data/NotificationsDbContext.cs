@@ -25,6 +25,7 @@ public sealed class NotificationsDbContext(DbContextOptions<NotificationsDbConte
 
             entity.Property(x => x.ProviderEmailId).HasMaxLength(200);
 
+            entity.Property(x => x.ReviewReason).HasMaxLength(200);
         });
     }
 

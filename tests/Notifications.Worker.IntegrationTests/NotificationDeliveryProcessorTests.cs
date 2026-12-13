@@ -491,6 +491,250 @@ public sealed class NotificationDeliveryProcessorTests : IAsyncLifetime
         Assert.Null(saved.ProviderEmailId);
         Assert.Null(saved.NextAttemptAtUtc);
     }
+
+    [Fact]
+    public async Task ProcessAsync_WhenReviewRequired_DoesNotSendOrChangeDelivery()
+    {
+        // Arrange: apply migrations and seed an unsent delivery with whole-second UTC timestamps
+        await using var setupContext = CreateDbContext();
+        await setupContext.Database.MigrateAsync();
+
+        var deliveryId = Guid.NewGuid();
+        var eventId = Guid.NewGuid();
+        var orderId = Guid.NewGuid();
+        var customerId = Guid.NewGuid();
+
+        var utcNowWholeSeconds = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        // Keep FirstAttemptAtUtc 10 minutes ago (inside the 23-hour window) so only the review flag blocks processing
+        var firstAttemptAtUtc = utcNowWholeSeconds.AddMinutes(-10);
+        var reviewRequiredAtUtc = utcNowWholeSeconds.AddMinutes(-2);
+        var createdAtUtc = firstAttemptAtUtc.AddMinutes(-5);
+        var occurredAtUtc = firstAttemptAtUtc.AddMinutes(-10);
+        const string reviewReason = "ManualReview";
+
+        var delivery = new NotificationDelivery
+        {
+            Id = deliveryId,
+            EventId = eventId,
+            OrderId = orderId,
+            CustomerId = customerId,
+            CreatedAtUtc = createdAtUtc,
+            OccurredAtUtc = occurredAtUtc,
+            SentAtUtc = null,
+            ProviderEmailId = null,
+            AttemptCount = 1,
+            FirstAttemptAtUtc = firstAttemptAtUtc,
+            NextAttemptAtUtc = null,
+            LastError = null,
+            LeaseId = null,
+            LeaseExpiresAtUtc = null,
+            ReviewRequiredAtUtc = reviewRequiredAtUtc,
+            ReviewReason = reviewReason
+        };
+
+        setupContext.NotificationDeliveries.Add(delivery);
+        await setupContext.SaveChangesAsync();
+
+        // Arrange: leave OnSend unset so any attempt to send fails immediately
+        var emailSender = new FakeEmailSender();
+
+        await using var processorContext = CreateDbContext();
+        var processor = new NotificationDeliveryProcessor(processorContext, emailSender);
+
+        // Act: run ProcessAsync on the delivery flagged for manual review
+        await processor.ProcessAsync(deliveryId, CancellationToken.None);
+
+        // Assert: verify through a fresh context that no send occurred and review/attempt fields are untouched
+        await using var verifyContext = CreateDbContext();
+        var saved = await verifyContext.NotificationDeliveries
+            .AsNoTracking()
+            .SingleAsync(x => x.Id == deliveryId);
+
+        Assert.Equal(0, emailSender.CallCount);
+        Assert.Equal(reviewRequiredAtUtc, saved.ReviewRequiredAtUtc);
+        Assert.Equal(reviewReason, saved.ReviewReason);
+        Assert.Equal(1, saved.AttemptCount);
+        Assert.Equal(firstAttemptAtUtc, saved.FirstAttemptAtUtc);
+        Assert.Null(saved.SentAtUtc);
+        Assert.Null(saved.ProviderEmailId);
+        Assert.Null(saved.LeaseId);
+        Assert.Null(saved.LeaseExpiresAtUtc);
+    }
+
+    [Fact]
+    public async Task MarkExpiredAsync_FlagsOnlyWithoutActiveLeaseExpiredUnsentDeliveries_AndIsIdempotentOnRepeat()
+    {
+        // Arrange: apply migrations and anchor all timestamps to a fixed whole-second UTC "now"
+        await using var setupContext = CreateDbContext();
+        await setupContext.Database.MigrateAsync();
+
+        var now = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        var twentyFourHoursAgo = now.AddHours(-24);
+        var oneHourAgo = now.AddHours(-1);
+        var expiredLeaseAtUtc = now.AddMinutes(-5);
+        var activeLeaseAtUtc = now.AddMinutes(10);
+
+        var deliveryAId = Guid.NewGuid(); // Unsent, first attempt 24h ago, expired lease -> Flagged; lease cleared
+        var deliveryBId = Guid.NewGuid(); // Unsent, first attempt 24h ago, active lease -> Unchanged
+        var deliveryCId = Guid.NewGuid(); // Unsent, first attempt 1h ago, no lease -> Unchanged
+        var deliveryDId = Guid.NewGuid(); // Already sent, first attempt 24h ago -> Unchanged
+
+        var leaseA = Guid.NewGuid();
+        var leaseB = Guid.NewGuid();
+
+        const string errorA = "SMTP timeout on previous retry";
+        const string errorB = "Temporary gateway 503";
+        const string sentProviderId = "msg_already_sent_001";
+
+        var deliveryA = new NotificationDelivery
+        {
+            Id = deliveryAId,
+            EventId = Guid.NewGuid(),
+            OrderId = Guid.NewGuid(),
+            CustomerId = Guid.NewGuid(),
+            CreatedAtUtc = twentyFourHoursAgo.AddMinutes(-5),
+            OccurredAtUtc = twentyFourHoursAgo.AddMinutes(-10),
+            SentAtUtc = null,
+            ProviderEmailId = null,
+            AttemptCount = 3,
+            FirstAttemptAtUtc = twentyFourHoursAgo,
+            NextAttemptAtUtc = now.AddMinutes(-2),
+            LastError = errorA,
+            LeaseId = leaseA,
+            LeaseExpiresAtUtc = expiredLeaseAtUtc,
+            ReviewRequiredAtUtc = null,
+            ReviewReason = null
+        };
+
+        var deliveryB = new NotificationDelivery
+        {
+            Id = deliveryBId,
+            EventId = Guid.NewGuid(),
+            OrderId = Guid.NewGuid(),
+            CustomerId = Guid.NewGuid(),
+            CreatedAtUtc = twentyFourHoursAgo.AddMinutes(-5),
+            OccurredAtUtc = twentyFourHoursAgo.AddMinutes(-10),
+            SentAtUtc = null,
+            ProviderEmailId = null,
+            AttemptCount = 2,
+            FirstAttemptAtUtc = twentyFourHoursAgo,
+            NextAttemptAtUtc = null,
+            LastError = errorB,
+            LeaseId = leaseB,
+            LeaseExpiresAtUtc = activeLeaseAtUtc,
+            ReviewRequiredAtUtc = null,
+            ReviewReason = null
+        };
+
+        var deliveryC = new NotificationDelivery
+        {
+            Id = deliveryCId,
+            EventId = Guid.NewGuid(),
+            OrderId = Guid.NewGuid(),
+            CustomerId = Guid.NewGuid(),
+            CreatedAtUtc = oneHourAgo.AddMinutes(-5),
+            OccurredAtUtc = oneHourAgo.AddMinutes(-10),
+            SentAtUtc = null,
+            ProviderEmailId = null,
+            AttemptCount = 1,
+            FirstAttemptAtUtc = oneHourAgo,
+            NextAttemptAtUtc = null,
+            LastError = null,
+            LeaseId = null,
+            LeaseExpiresAtUtc = null,
+            ReviewRequiredAtUtc = null,
+            ReviewReason = null
+        };
+
+        var deliveryD = new NotificationDelivery
+        {
+            Id = deliveryDId,
+            EventId = Guid.NewGuid(),
+            OrderId = Guid.NewGuid(),
+            CustomerId = Guid.NewGuid(),
+            CreatedAtUtc = twentyFourHoursAgo.AddMinutes(-5),
+            OccurredAtUtc = twentyFourHoursAgo.AddMinutes(-10),
+            SentAtUtc = twentyFourHoursAgo.AddMinutes(1),
+            ProviderEmailId = sentProviderId,
+            AttemptCount = 1,
+            FirstAttemptAtUtc = twentyFourHoursAgo,
+            NextAttemptAtUtc = null,
+            LastError = null,
+            LeaseId = null,
+            LeaseExpiresAtUtc = null,
+            ReviewRequiredAtUtc = null,
+            ReviewReason = null
+        };
+
+        setupContext.NotificationDeliveries.AddRange(deliveryA, deliveryB, deliveryC, deliveryD);
+        await setupContext.SaveChangesAsync();
+
+        // Act 1: run first sweep at fixed whole-second "now"
+        await using var serviceContext = CreateDbContext();
+        var reviewService = new NotificationDeliveryReviewService(serviceContext);
+
+        var firstSweepCount = await reviewService.MarkExpiredAsync(now, CancellationToken.None);
+
+        // Assert 1: only Delivery A should be flagged on the first pass
+        Assert.Equal(1, firstSweepCount);
+
+        await using var verifyAfterFirstSweep = CreateDbContext();
+        var rowsAfterFirstSweep = await verifyAfterFirstSweep.NotificationDeliveries
+            .AsNoTracking()
+            .Where(x => x.Id == deliveryAId || x.Id == deliveryBId || x.Id == deliveryCId || x.Id == deliveryDId)
+            .ToDictionaryAsync(x => x.Id);
+
+        var savedA = rowsAfterFirstSweep[deliveryAId];
+        Assert.Equal(now, savedA.ReviewRequiredAtUtc);
+        Assert.Equal("RetryWindowExpired", savedA.ReviewReason);
+        Assert.Null(savedA.LeaseId);
+        Assert.Null(savedA.LeaseExpiresAtUtc);
+        Assert.Equal(twentyFourHoursAgo, savedA.FirstAttemptAtUtc);
+        Assert.Equal(3, savedA.AttemptCount);
+        Assert.Equal(errorA, savedA.LastError);
+        Assert.Equal(deliveryA.NextAttemptAtUtc, savedA.NextAttemptAtUtc);
+        Assert.Null(savedA.SentAtUtc);
+
+        var savedB = rowsAfterFirstSweep[deliveryBId];
+        Assert.Null(savedB.ReviewRequiredAtUtc);
+        Assert.Null(savedB.ReviewReason);
+        Assert.Equal(leaseB, savedB.LeaseId);
+        Assert.Equal(activeLeaseAtUtc, savedB.LeaseExpiresAtUtc);
+        Assert.Equal(2, savedB.AttemptCount);
+        Assert.Equal(twentyFourHoursAgo, savedB.FirstAttemptAtUtc);
+        Assert.Equal(errorB, savedB.LastError);
+
+        var savedC = rowsAfterFirstSweep[deliveryCId];
+        Assert.Null(savedC.ReviewRequiredAtUtc);
+        Assert.Null(savedC.ReviewReason);
+        Assert.Null(savedC.LeaseId);
+        Assert.Null(savedC.LeaseExpiresAtUtc);
+        Assert.Equal(1, savedC.AttemptCount);
+        Assert.Equal(oneHourAgo, savedC.FirstAttemptAtUtc);
+
+        var savedD = rowsAfterFirstSweep[deliveryDId];
+        Assert.Null(savedD.ReviewRequiredAtUtc);
+        Assert.Null(savedD.ReviewReason);
+        Assert.Equal(twentyFourHoursAgo.AddMinutes(1), savedD.SentAtUtc);
+        Assert.Equal(sentProviderId, savedD.ProviderEmailId);
+        Assert.Equal(1, savedD.AttemptCount);
+
+        // Act 2: repeat MarkExpiredAsync with the exact same "now"
+        var secondSweepCount = await reviewService.MarkExpiredAsync(now, CancellationToken.None);
+
+        // Assert 2: 0 rows updated because Delivery A already has ReviewRequiredAtUtc populated
+        Assert.Equal(0, secondSweepCount);
+
+        await using var verifyAfterSecondSweep = CreateDbContext();
+        var savedAAfterSecondSweep = await verifyAfterSecondSweep.NotificationDeliveries
+            .AsNoTracking()
+            .SingleAsync(x => x.Id == deliveryAId);
+
+        Assert.Equal(now, savedAAfterSecondSweep.ReviewRequiredAtUtc);
+        Assert.Equal("RetryWindowExpired", savedAAfterSecondSweep.ReviewReason);
+        Assert.Equal(3, savedAAfterSecondSweep.AttemptCount);
+        Assert.Equal(errorA, savedAAfterSecondSweep.LastError);
+    }
     private NotificationsDbContext CreateDbContext()
     {
         var options = new DbContextOptionsBuilder<NotificationsDbContext>()

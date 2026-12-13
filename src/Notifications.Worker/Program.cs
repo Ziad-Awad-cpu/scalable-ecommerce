@@ -24,6 +24,8 @@ builder.Services.AddScoped<NotificationDeliveryProcessor>();
 
 builder.Services.AddHostedService<NotificationSenderWorker>();
 
+builder.Services.AddScoped<NotificationDeliveryReviewService>();
+
 using var host = builder.Build();
 
 var sendDeliveryIdRaw = host.Services.GetRequiredService<IConfiguration>()["SendDeliveryId"];

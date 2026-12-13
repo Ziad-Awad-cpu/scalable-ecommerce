@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata.Conventions;
 using Notifications.Worker.Data;
 
 namespace Notifications.Worker.Services;
@@ -30,6 +31,12 @@ public sealed class NotificationDeliveryProcessor(
             return;
         }
 
+        if(existing.ReviewRequiredAtUtc is not null)
+        {
+            // Delivery is flagged for manual review; do not send automatically
+            return;
+        }
+
         var now = DateTimeOffset.UtcNow;
         var leaseId = Guid.NewGuid();
         var leaseExpiresAtUtc = now.AddMinutes(1);
@@ -46,6 +53,7 @@ public sealed class NotificationDeliveryProcessor(
               AND ("LeaseId" IS NULL OR "LeaseExpiresAtUtc" IS NULL OR "LeaseExpiresAtUtc" <= {now})
               AND ("NextAttemptAtUtc" IS NULL OR "NextAttemptAtUtc" <= {now})
               AND ("FirstAttemptAtUtc" IS NULL OR "FirstAttemptAtUtc" > {maxFirstAttemptAgeCutoff})
+              AND "ReviewRequiredAtUtc" IS NULL
             """, cancellationToken);
 
         if (claimedRows != 1)

@@ -9,6 +9,7 @@ public sealed class NotificationSenderWorker(IServiceScopeFactory scopeFactory,
 {
 
     private const int BatchSize = 10;
+    private const string RetryWindowExpiredReason = "RetryWindowExpired";
     protected override async Task ExecuteAsync(CancellationToken cancellationToken)
     {
         // Run every 10 seconds
@@ -40,11 +41,22 @@ public sealed class NotificationSenderWorker(IServiceScopeFactory scopeFactory,
 
             await using var queryScope = scopeFactory.CreateAsyncScope();
             var db = queryScope.ServiceProvider.GetRequiredService<NotificationsDbContext>();
+            var reviewService = queryScope.ServiceProvider.GetRequiredService<NotificationDeliveryReviewService>();
+
+
+            var flaggedCount = await reviewService.MarkExpiredAsync(now, cancellationToken);
+
+            if (flaggedCount > 0)
+            {
+                logger.LogWarning("Marked {Count} notification deliveries for review because their retry window expired.",
+                    flaggedCount);
+            }
 
             deliveryIds = await db.NotificationDeliveries
                 .AsNoTracking()
                 .Where(x =>
                     x.SentAtUtc == null &&
+                    x.ReviewRequiredAtUtc == null &&
                     (x.NextAttemptAtUtc == null || x.NextAttemptAtUtc <= now) &&
                     (x.LeaseId == null || x.LeaseExpiresAtUtc == null || x.LeaseExpiresAtUtc <= now) &&
                     (x.FirstAttemptAtUtc == null || x.FirstAttemptAtUtc > maxFirstAttemptAgeCutoff))

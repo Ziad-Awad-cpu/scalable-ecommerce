@@ -21,4 +21,7 @@ public sealed class NotificationDelivery
     public DateTimeOffset? LeaseExpiresAtUtc { get; set; }
 
     public DateTimeOffset? FirstAttemptAtUtc { get; set; }
+
+    public DateTimeOffset? ReviewRequiredAtUtc { get; set; }
+    public string? ReviewReason { get; set; }
 }
