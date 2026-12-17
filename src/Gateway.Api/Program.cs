@@ -17,7 +17,7 @@ if (builder.Environment.IsDevelopment())
     .WithTracing(tracing => tracing
         .AddSource("Yarp.ReverseProxy")
         .AddAspNetCoreInstrumentation() // captures requests entering Orders from Postman
-        .AddHttpClientInstrumentation() 
+        .AddHttpClientInstrumentation()
         .AddOtlpExporter(options =>
         {
             options.Protocol = OtlpExportProtocol.HttpProtobuf;
