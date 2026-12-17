@@ -5,15 +5,17 @@ using Testcontainers.PostgreSql;
 
 namespace Notifications.Worker.IntegrationTests;
 
-
 public sealed class NotificationDeliveryProcessorTests : IAsyncLifetime
 {
+    private const string ResolvedRecipientEmail = "customer@example.com";
+
     private readonly PostgreSqlContainer _postgresContainer =
-    new PostgreSqlBuilder("postgres:17")
-        .WithDatabase("notifications_test")
-        .WithUsername("postgres")
-        .WithPassword("postgres")
-        .Build();
+        new PostgreSqlBuilder("postgres:17")
+            .WithDatabase("notifications_test")
+            .WithUsername("postgres")
+            .WithPassword("postgres")
+            .Build();
+
     public async Task InitializeAsync()
     {
         await _postgresContainer.StartAsync();
@@ -22,6 +24,15 @@ public sealed class NotificationDeliveryProcessorTests : IAsyncLifetime
     public async Task DisposeAsync()
     {
         await _postgresContainer.DisposeAsync();
+    }
+
+    private NotificationsDbContext CreateDbContext()
+    {
+        var options = new DbContextOptionsBuilder<NotificationsDbContext>()
+            .UseNpgsql(_postgresContainer.GetConnectionString())
+            .Options;
+
+        return new NotificationsDbContext(options);
     }
 
     [Fact]
@@ -57,13 +68,14 @@ public sealed class NotificationDeliveryProcessorTests : IAsyncLifetime
         };
 
         setupContext.NotificationDeliveries.Add(delivery);
-
         await setupContext.SaveChangesAsync();
 
         var emailSender = new FakeEmailSender();
+        var emailResolver = new FakeCustomerEmailResolver();
 
         await using var processorContext = CreateDbContext();
-        var processor = new NotificationDeliveryProcessor(processorContext, emailSender);
+        var processor = new NotificationDeliveryProcessor(
+            processorContext, emailSender, emailResolver);
 
         // Act
         await processor.ProcessAsync(deliveryId, CancellationToken.None);
@@ -75,6 +87,7 @@ public sealed class NotificationDeliveryProcessorTests : IAsyncLifetime
             .SingleAsync(x => x.Id == deliveryId);
 
         Assert.Equal(0, emailSender.CallCount);
+        Assert.Equal(0, emailResolver.CallCount);
         Assert.Equal(sentAtUtc, saved.SentAtUtc);
         Assert.Equal(providerEmailId, saved.ProviderEmailId);
         Assert.Equal(1, saved.AttemptCount);
@@ -104,6 +117,7 @@ public sealed class NotificationDeliveryProcessorTests : IAsyncLifetime
             EventId = eventId,
             OrderId = orderId,
             CustomerId = customerId,
+            RecipientEmail = null,
             CreatedAtUtc = createdAtUtc,
             OccurredAtUtc = occurredAtUtc,
             SentAtUtc = null,
@@ -119,40 +133,54 @@ public sealed class NotificationDeliveryProcessorTests : IAsyncLifetime
         setupContext.NotificationDeliveries.Add(delivery);
         await setupContext.SaveChangesAsync();
 
+        var emailResolver = new FakeCustomerEmailResolver
+        {
+            OnResolve = (requestedCustomerId, _) =>
+            {
+                Assert.Equal(customerId, requestedCustomerId);
+                return Task.FromResult(ResolvedRecipientEmail);
+            }
+        };
+
         // Configure FakeEmailSender so we can inspect the database *mid-flight*
-        // while the external send is happening (after the lease claim, before completion)
+        // while the external send is happening (after lease claim and recipient persistence)
         var emailSender = new FakeEmailSender
         {
-            OnSend = async (_, _) =>
+            OnSend = async (sentDelivery, _) =>
             {
-                // Use an independent context so we read committed DB state, not EF change tracker cache
+                Assert.Equal(ResolvedRecipientEmail, sentDelivery.RecipientEmail);
+
                 await using var midFlightContext = CreateDbContext();
                 var claimedRow = await midFlightContext.NotificationDeliveries
-                .AsNoTracking()
-                .SingleAsync(x => x.Id == deliveryId);
+                    .AsNoTracking()
+                    .SingleAsync(x => x.Id == deliveryId);
 
                 Assert.NotNull(claimedRow.LeaseId);
                 Assert.NotNull(claimedRow.LeaseExpiresAtUtc);
                 Assert.NotNull(claimedRow.FirstAttemptAtUtc);
                 Assert.Equal(1, claimedRow.AttemptCount);
+                Assert.Equal(ResolvedRecipientEmail, claimedRow.RecipientEmail);
 
                 return expectedProviderEmailId;
             }
         };
 
         await using var firstProcessorContext = CreateDbContext();
-        var firstProcessor = new NotificationDeliveryProcessor(firstProcessorContext,  emailSender);
+        var firstProcessor = new NotificationDeliveryProcessor(
+            firstProcessorContext, emailSender, emailResolver);
 
         // Act 1: run the first send
         await firstProcessor.ProcessAsync(deliveryId, CancellationToken.None);
 
-        // Assert 1: sender was called once and the row is now marked sent with lease cleared
+        // Assert 1: sender and resolver each ran once and the row is marked sent with lease cleared
         await using var afterFirstSendContext = CreateDbContext();
         var afterFirstSend = await afterFirstSendContext.NotificationDeliveries
             .AsNoTracking()
             .SingleAsync(x => x.Id == deliveryId);
 
         Assert.Equal(1, emailSender.CallCount);
+        Assert.Equal(1, emailResolver.CallCount);
+        Assert.Equal(ResolvedRecipientEmail, afterFirstSend.RecipientEmail);
         Assert.NotNull(afterFirstSend.SentAtUtc);
         Assert.Equal(expectedProviderEmailId, afterFirstSend.ProviderEmailId);
         Assert.Equal(1, afterFirstSend.AttemptCount);
@@ -163,17 +191,20 @@ public sealed class NotificationDeliveryProcessorTests : IAsyncLifetime
 
         // Act 2: call ProcessAsync a second time using a fresh DbContext and processor instance
         await using var secondProcessorContext = CreateDbContext();
-        var secondProcessor = new NotificationDeliveryProcessor(secondProcessorContext, emailSender);
+        var secondProcessor = new NotificationDeliveryProcessor(
+            secondProcessorContext, emailSender, emailResolver);
 
         await secondProcessor.ProcessAsync(deliveryId, CancellationToken.None);
 
-        // Assert 2: already-sent delivery is skipped—no second send and AttemptCount stays 1
+        // Assert 2: already-sent delivery is skipped—no second send, no extra resolve, AttemptCount stays 1
         await using var finalVerifyContext = CreateDbContext();
         var finalRow = await finalVerifyContext.NotificationDeliveries
             .AsNoTracking()
             .SingleAsync(x => x.Id == deliveryId);
 
         Assert.Equal(1, emailSender.CallCount);
+        Assert.Equal(1, emailResolver.CallCount);
+        Assert.Equal(ResolvedRecipientEmail, finalRow.RecipientEmail);
         Assert.Equal(1, finalRow.AttemptCount);
         Assert.Equal(expectedProviderEmailId, finalRow.ProviderEmailId);
         Assert.Equal(afterFirstSend.SentAtUtc, finalRow.SentAtUtc);
@@ -201,6 +232,7 @@ public sealed class NotificationDeliveryProcessorTests : IAsyncLifetime
             EventId = eventId,
             OrderId = orderId,
             CustomerId = customerId,
+            RecipientEmail = null,
             CreatedAtUtc = createdAtUtc,
             OccurredAtUtc = occurredAtUtc,
             SentAtUtc = null,
@@ -216,21 +248,29 @@ public sealed class NotificationDeliveryProcessorTests : IAsyncLifetime
         setupContext.NotificationDeliveries.Add(delivery);
         await setupContext.SaveChangesAsync();
 
-        // Configure FakeEmailSender to throw HttpRequestException so ProcessAsync enters failure handling
+        var emailResolver = new FakeCustomerEmailResolver
+        {
+            OnResolve = (requestedCustomerId, _) =>
+            {
+                Assert.Equal(customerId, requestedCustomerId);
+                return Task.FromResult(ResolvedRecipientEmail);
+            }
+        };
+
         var emailSender = new FakeEmailSender
         {
-            OnSend = (_,_) => Task.FromException<string>(new HttpRequestException(simulatedErrorMessage))
+            OnSend = (_, _) => Task.FromException<string>(new HttpRequestException(simulatedErrorMessage))
         };
 
         await using var firstProcessorContext = CreateDbContext();
-        var firstProcessor = new NotificationDeliveryProcessor(firstProcessorContext, emailSender);
+        var firstProcessor = new NotificationDeliveryProcessor(
+            firstProcessorContext, emailSender, emailResolver);
 
-        // Capture UTC bounds around the failing run to assert NextAttemptAtUtc without brittle exact-clock equality
         var beforeFailureUtc = DateTimeOffset.UtcNow;
 
         // Act 1: ProcessAsync should record failure/retry state and rethrow HttpRequestException
         await Assert.ThrowsAsync<HttpRequestException>(() =>
-        firstProcessor.ProcessAsync(deliveryId, CancellationToken.None));
+            firstProcessor.ProcessAsync(deliveryId, CancellationToken.None));
 
         var afterFailureUtc = DateTimeOffset.UtcNow;
 
@@ -241,6 +281,8 @@ public sealed class NotificationDeliveryProcessorTests : IAsyncLifetime
             .SingleAsync(x => x.Id == deliveryId);
 
         Assert.Equal(1, emailSender.CallCount);
+        Assert.Equal(1, emailResolver.CallCount);
+        Assert.Equal(ResolvedRecipientEmail, failedRow.RecipientEmail);
         Assert.Equal(1, failedRow.AttemptCount);
         Assert.Null(failedRow.SentAtUtc);
         Assert.Null(failedRow.ProviderEmailId);
@@ -249,7 +291,6 @@ public sealed class NotificationDeliveryProcessorTests : IAsyncLifetime
         Assert.NotNull(failedRow.LastError);
         Assert.Contains(simulatedErrorMessage, failedRow.LastError);
 
-        // NextAttemptAtUtc is set to ~1 minute after the failure happened
         Assert.NotNull(failedRow.NextAttemptAtUtc);
         Assert.InRange(
             failedRow.NextAttemptAtUtc.Value,
@@ -258,7 +299,8 @@ public sealed class NotificationDeliveryProcessorTests : IAsyncLifetime
 
         // Act 2: immediately call ProcessAsync again through a fresh context/processor
         await using var retryAttemptContext = CreateDbContext();
-        var retryProcessor = new NotificationDeliveryProcessor(retryAttemptContext, emailSender);
+        var retryProcessor = new NotificationDeliveryProcessor(
+            retryAttemptContext, emailSender, emailResolver);
 
         await retryProcessor.ProcessAsync(deliveryId, CancellationToken.None);
 
@@ -269,10 +311,10 @@ public sealed class NotificationDeliveryProcessorTests : IAsyncLifetime
             .SingleAsync(x => x.Id == deliveryId);
 
         Assert.Equal(1, emailSender.CallCount);
+        Assert.Equal(1, emailResolver.CallCount);
         Assert.Equal(1, afterImmediateRetry.AttemptCount);
         Assert.Equal(failedRow.NextAttemptAtUtc, afterImmediateRetry.NextAttemptAtUtc);
     }
-
 
     [Fact]
     public async Task ProcessAsync_WithActiveLease_DoesNotSendOrChangeClaim()
@@ -314,21 +356,24 @@ public sealed class NotificationDeliveryProcessorTests : IAsyncLifetime
         setupContext.NotificationDeliveries.Add(delivery);
         await setupContext.SaveChangesAsync();
 
-        // Leave OnSend unset: if ProcessAsync tries to send, FakeEmailSender will throw immediately
         var emailSender = new FakeEmailSender();
+        var emailResolver = new FakeCustomerEmailResolver();
 
         await using var processorContext = CreateDbContext();
-        var processor = new NotificationDeliveryProcessor(processorContext, emailSender);
+        var processor = new NotificationDeliveryProcessor(
+            processorContext, emailSender, emailResolver);
 
         // Act: attempt to process the delivery while another worker's lease is still active
         await processor.ProcessAsync(deliveryId, CancellationToken.None);
 
         // Assert: verify through a fresh context that the active lease and delivery state were untouched
         await using var verifyContext = CreateDbContext();
-        var saved = await verifyContext.NotificationDeliveries.AsNoTracking()
+        var saved = await verifyContext.NotificationDeliveries
+            .AsNoTracking()
             .SingleAsync(x => x.Id == deliveryId);
 
         Assert.Equal(0, emailSender.CallCount);
+        Assert.Equal(0, emailResolver.CallCount);
         Assert.Equal(activeLeaseId, saved.LeaseId);
         Assert.Equal(leaseExpiresAtUtc, saved.LeaseExpiresAtUtc);
         Assert.Equal(1, saved.AttemptCount);
@@ -348,7 +393,6 @@ public sealed class NotificationDeliveryProcessorTests : IAsyncLifetime
         var orderId = Guid.NewGuid();
         var customerId = Guid.NewGuid();
 
-        // Old lease ID, expiry 5 mins ago, FirstAttemptAtUtc 10 mins ago, AttemptCount = 1, no scheduled retry
         var oldLeaseId = Guid.NewGuid();
         var utcNowWholeSeconds = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
         var expiredLeaseAtUtc = utcNowWholeSeconds.AddMinutes(-5);
@@ -363,6 +407,7 @@ public sealed class NotificationDeliveryProcessorTests : IAsyncLifetime
             EventId = eventId,
             OrderId = orderId,
             CustomerId = customerId,
+            RecipientEmail = null,
             CreatedAtUtc = createdAtUtc,
             OccurredAtUtc = occurredAtUtc,
             SentAtUtc = null,
@@ -378,42 +423,54 @@ public sealed class NotificationDeliveryProcessorTests : IAsyncLifetime
         setupContext.NotificationDeliveries.Add(delivery);
         await setupContext.SaveChangesAsync();
 
-        // Configure fake sender callback & inspect mid-flight state through a separate context
+        var emailResolver = new FakeCustomerEmailResolver
+        {
+            OnResolve = (requestedCustomerId, _) =>
+            {
+                Assert.Equal(customerId, requestedCustomerId);
+                return Task.FromResult(ResolvedRecipientEmail);
+            }
+        };
+
         var emailSender = new FakeEmailSender
         {
-            OnSend = async (_, _) =>
+            OnSend = async (sentDelivery, _) =>
             {
+                Assert.Equal(ResolvedRecipientEmail, sentDelivery.RecipientEmail);
+
                 await using var midFlightContext = CreateDbContext();
                 var claimedRow = await midFlightContext.NotificationDeliveries
                     .AsNoTracking()
                     .SingleAsync(x => x.Id == deliveryId);
 
-                // Verify new lease ID differs from old ID, expiry is in future, AttemptCount == 2, FirstAttemptAtUtc unchanged
                 Assert.NotNull(claimedRow.LeaseId);
                 Assert.NotEqual(oldLeaseId, claimedRow.LeaseId);
                 Assert.NotNull(claimedRow.LeaseExpiresAtUtc);
                 Assert.True(claimedRow.LeaseExpiresAtUtc.Value > DateTimeOffset.UtcNow);
                 Assert.Equal(2, claimedRow.AttemptCount);
                 Assert.Equal(firstAttemptAtUtc, claimedRow.FirstAttemptAtUtc);
+                Assert.Equal(ResolvedRecipientEmail, claimedRow.RecipientEmail);
 
-                // Return fixed provider email ID
                 return expectedProviderEmailId;
             }
         };
 
         await using var processorContext = CreateDbContext();
-        var processor = new NotificationDeliveryProcessor(processorContext, emailSender);
+        var processor = new NotificationDeliveryProcessor(
+            processorContext, emailSender, emailResolver);
 
-        // Run ProcessAsync to reclaim expired lease and send
+        // Act
         await processor.ProcessAsync(deliveryId, CancellationToken.None);
 
-        // Verify 1 sender call, populated SentAtUtc, expected provider ID, AttemptCount == 2, cleared lease fields
+        // Assert
         await using var verifyContext = CreateDbContext();
         var finalRow = await verifyContext.NotificationDeliveries
             .AsNoTracking()
             .SingleAsync(x => x.Id == deliveryId);
 
         Assert.Equal(1, emailSender.CallCount);
+        Assert.Equal(1, emailResolver.CallCount);
+        Assert.Equal(ResolvedRecipientEmail, finalRow.RecipientEmail);
         Assert.NotNull(finalRow.SentAtUtc);
         Assert.Equal(expectedProviderEmailId, finalRow.ProviderEmailId);
         Assert.Equal(2, finalRow.AttemptCount);
@@ -422,7 +479,6 @@ public sealed class NotificationDeliveryProcessorTests : IAsyncLifetime
         Assert.Null(finalRow.LastError);
         Assert.Null(finalRow.NextAttemptAtUtc);
         Assert.Equal(firstAttemptAtUtc, finalRow.FirstAttemptAtUtc);
-
     }
 
     [Fact]
@@ -438,13 +494,11 @@ public sealed class NotificationDeliveryProcessorTests : IAsyncLifetime
         var customerId = Guid.NewGuid();
 
         var utcNowWholeSeconds = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-        // 23.5 hours ago: older than the 23-hour cutoff, yet safely inside a 24-hour window
         var firstAttemptAtUtc = utcNowWholeSeconds.AddHours(-23).AddMinutes(-30);
         var createdAtUtc = firstAttemptAtUtc.AddMinutes(-5);
         var occurredAtUtc = firstAttemptAtUtc.AddMinutes(-10);
         const string previousError = "Previous attempt failed with 500 Internal Server Error";
 
-        // Lease fields and NextAttemptAtUtc stay null so only the retry-window rule blocks processing
         var delivery = new NotificationDelivery
         {
             Id = deliveryId,
@@ -466,13 +520,14 @@ public sealed class NotificationDeliveryProcessorTests : IAsyncLifetime
         setupContext.NotificationDeliveries.Add(delivery);
         await setupContext.SaveChangesAsync();
 
-        // Arrange: leave OnSend unset so any attempt to send fails immediately
         var emailSender = new FakeEmailSender();
+        var emailResolver = new FakeCustomerEmailResolver();
 
         await using var processorContext = CreateDbContext();
-        var processor = new NotificationDeliveryProcessor(processorContext, emailSender);
+        var processor = new NotificationDeliveryProcessor(
+            processorContext, emailSender, emailResolver);
 
-        // Act: call ProcessAsync on the expired-window delivery
+        // Act
         await processor.ProcessAsync(deliveryId, CancellationToken.None);
 
         // Assert: verify zero sends and no state mutations through a fresh context
@@ -482,6 +537,7 @@ public sealed class NotificationDeliveryProcessorTests : IAsyncLifetime
             .SingleAsync(x => x.Id == deliveryId);
 
         Assert.Equal(0, emailSender.CallCount);
+        Assert.Equal(0, emailResolver.CallCount);
         Assert.Equal(1, saved.AttemptCount);
         Assert.Equal(firstAttemptAtUtc, saved.FirstAttemptAtUtc);
         Assert.Equal(previousError, saved.LastError);
@@ -505,7 +561,6 @@ public sealed class NotificationDeliveryProcessorTests : IAsyncLifetime
         var customerId = Guid.NewGuid();
 
         var utcNowWholeSeconds = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-        // Keep FirstAttemptAtUtc 10 minutes ago (inside the 23-hour window) so only the review flag blocks processing
         var firstAttemptAtUtc = utcNowWholeSeconds.AddMinutes(-10);
         var reviewRequiredAtUtc = utcNowWholeSeconds.AddMinutes(-2);
         var createdAtUtc = firstAttemptAtUtc.AddMinutes(-5);
@@ -535,13 +590,14 @@ public sealed class NotificationDeliveryProcessorTests : IAsyncLifetime
         setupContext.NotificationDeliveries.Add(delivery);
         await setupContext.SaveChangesAsync();
 
-        // Arrange: leave OnSend unset so any attempt to send fails immediately
         var emailSender = new FakeEmailSender();
+        var emailResolver = new FakeCustomerEmailResolver();
 
         await using var processorContext = CreateDbContext();
-        var processor = new NotificationDeliveryProcessor(processorContext, emailSender);
+        var processor = new NotificationDeliveryProcessor(
+            processorContext, emailSender, emailResolver);
 
-        // Act: run ProcessAsync on the delivery flagged for manual review
+        // Act
         await processor.ProcessAsync(deliveryId, CancellationToken.None);
 
         // Assert: verify through a fresh context that no send occurred and review/attempt fields are untouched
@@ -551,6 +607,7 @@ public sealed class NotificationDeliveryProcessorTests : IAsyncLifetime
             .SingleAsync(x => x.Id == deliveryId);
 
         Assert.Equal(0, emailSender.CallCount);
+        Assert.Equal(0, emailResolver.CallCount);
         Assert.Equal(reviewRequiredAtUtc, saved.ReviewRequiredAtUtc);
         Assert.Equal(reviewReason, saved.ReviewReason);
         Assert.Equal(1, saved.AttemptCount);
@@ -574,10 +631,10 @@ public sealed class NotificationDeliveryProcessorTests : IAsyncLifetime
         var expiredLeaseAtUtc = now.AddMinutes(-5);
         var activeLeaseAtUtc = now.AddMinutes(10);
 
-        var deliveryAId = Guid.NewGuid(); // Unsent, first attempt 24h ago, expired lease -> Flagged; lease cleared
-        var deliveryBId = Guid.NewGuid(); // Unsent, first attempt 24h ago, active lease -> Unchanged
-        var deliveryCId = Guid.NewGuid(); // Unsent, first attempt 1h ago, no lease -> Unchanged
-        var deliveryDId = Guid.NewGuid(); // Already sent, first attempt 24h ago -> Unchanged
+        var deliveryAId = Guid.NewGuid();
+        var deliveryBId = Guid.NewGuid();
+        var deliveryCId = Guid.NewGuid();
+        var deliveryDId = Guid.NewGuid();
 
         var leaseA = Guid.NewGuid();
         var leaseB = Guid.NewGuid();
@@ -735,12 +792,169 @@ public sealed class NotificationDeliveryProcessorTests : IAsyncLifetime
         Assert.Equal(3, savedAAfterSecondSweep.AttemptCount);
         Assert.Equal(errorA, savedAAfterSecondSweep.LastError);
     }
-    private NotificationsDbContext CreateDbContext()
-    {
-        var options = new DbContextOptionsBuilder<NotificationsDbContext>()
-            .UseNpgsql(_postgresContainer.GetConnectionString())
-            .Options;
 
-        return new NotificationsDbContext(options);
+    [Fact]
+    public async Task ProcessAsync_WithSavedRecipient_SendsWithoutResolvingAgain()
+    {
+        // Arrange: apply migrations and seed an eligible retry delivery with RecipientEmail already saved
+        await using var setupContext = CreateDbContext();
+        await setupContext.Database.MigrateAsync();
+
+        var deliveryId = Guid.NewGuid();
+        var eventId = Guid.NewGuid();
+        var orderId = Guid.NewGuid();
+        var customerId = Guid.NewGuid();
+
+        var utcNowWholeSeconds = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        var firstAttemptAtUtc = utcNowWholeSeconds.AddMinutes(-10);
+        var createdAtUtc = firstAttemptAtUtc.AddMinutes(-5);
+        var occurredAtUtc = firstAttemptAtUtc.AddMinutes(-10);
+
+        const string savedRecipientEmail = "original@example.com";
+        const string expectedProviderEmailId = "re_retry_saved_recipient_789";
+
+        var delivery = new NotificationDelivery
+        {
+            Id = deliveryId,
+            EventId = eventId,
+            OrderId = orderId,
+            CustomerId = customerId,
+            RecipientEmail = savedRecipientEmail,
+            CreatedAtUtc = createdAtUtc,
+            OccurredAtUtc = occurredAtUtc,
+            SentAtUtc = null,
+            ProviderEmailId = null,
+            AttemptCount = 1,
+            FirstAttemptAtUtc = firstAttemptAtUtc,
+            NextAttemptAtUtc = null,
+            LastError = "Previous transient SMTP timeout",
+            LeaseId = null,
+            LeaseExpiresAtUtc = null
+        };
+
+        setupContext.NotificationDeliveries.Add(delivery);
+        await setupContext.SaveChangesAsync();
+
+        // Leave FakeCustomerEmailResolver unconfigured: any resolution call throws immediately
+        var emailResolver = new FakeCustomerEmailResolver();
+
+        var emailSender = new FakeEmailSender
+        {
+            OnSend = (sentDelivery, _) =>
+            {
+                Assert.Equal(savedRecipientEmail, sentDelivery.RecipientEmail);
+                return Task.FromResult(expectedProviderEmailId);
+            }
+        };
+
+        await using var processorContext = CreateDbContext();
+        var processor = new NotificationDeliveryProcessor(processorContext, emailSender, emailResolver);
+
+        //Act
+        await processor.ProcessAsync(deliveryId, CancellationToken.None);
+
+        // Assert: verify through a fresh context
+        await using var verifyContext = CreateDbContext();
+        var saved = await verifyContext.NotificationDeliveries
+            .AsNoTracking()
+            .SingleAsync(x => x.Id == deliveryId);
+
+        Assert.Equal(0, emailResolver.CallCount);
+        Assert.Equal(1, emailSender.CallCount);
+        Assert.Equal(savedRecipientEmail, saved.RecipientEmail);
+        Assert.NotNull(saved.SentAtUtc);
+        Assert.Equal(expectedProviderEmailId, saved.ProviderEmailId);
+        Assert.Equal(2, saved.AttemptCount);
+        Assert.Null(saved.LeaseId);
+        Assert.Null(saved.LeaseExpiresAtUtc);
+        Assert.Null(saved.LastError);
+        Assert.Null(saved.NextAttemptAtUtc);
+        Assert.Equal(firstAttemptAtUtc, saved.FirstAttemptAtUtc);
+    }
+
+    [Theory]
+    [InlineData(CustomerEmailUnavailableReason.CustomerNotFound)]
+    [InlineData(CustomerEmailUnavailableReason.CustomerDisabled)]
+    [InlineData(CustomerEmailUnavailableReason.EmailNotVerified)]
+    [InlineData(CustomerEmailUnavailableReason.InvalidCustomerEmail)]
+    public async Task ProcessAsync_WhenCustomerEmailUnavailable_FlagsForReviewWithoutSending(
+        CustomerEmailUnavailableReason reason)
+    {
+        // Arrange: apply migrations and seed a fresh, eligible delivery with no recipient email
+        await using var setupContext = CreateDbContext();
+        await setupContext.Database.MigrateAsync();
+
+        var deliveryId = Guid.NewGuid();
+        var eventId = Guid.NewGuid();
+        var orderId = Guid.NewGuid();
+        var customerId = Guid.NewGuid();
+
+        var utcNowWholeSeconds = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        var createdAtUtc = utcNowWholeSeconds.AddMinutes(-5);
+        var occurredAtUtc = utcNowWholeSeconds.AddMinutes(-10);
+        const string expectedError = "Email unavailable.";
+
+        var delivery = new NotificationDelivery
+        {
+            Id = deliveryId,
+            EventId = eventId,
+            OrderId = orderId,
+            CustomerId = customerId,
+            RecipientEmail = null,
+            CreatedAtUtc = createdAtUtc,
+            OccurredAtUtc = occurredAtUtc,
+            SentAtUtc = null,
+            ProviderEmailId = null,
+            AttemptCount = 0,
+            FirstAttemptAtUtc = null,
+            NextAttemptAtUtc = null,
+            LastError = null,
+            LeaseId = null,
+            LeaseExpiresAtUtc = null,
+            ReviewRequiredAtUtc = null,
+            ReviewReason = null
+        };
+
+        setupContext.NotificationDeliveries.Add(delivery);
+        await setupContext.SaveChangesAsync();
+
+        var emailResolver = new FakeCustomerEmailResolver
+        {
+            OnResolve = (requestedCustomerId, _) =>
+            {
+                Assert.Equal(customerId, requestedCustomerId);
+                return Task.FromException<string>(
+                    new CustomerEmailUnavailableException(reason, expectedError));
+            }
+        };
+
+        // Leave FakeEmailSender unconfigured: any send attempt will fail immediately
+        var emailSender = new FakeEmailSender();
+
+        await using var processorContext = CreateDbContext();
+        var processor = new NotificationDeliveryProcessor(
+            processorContext, emailSender, emailResolver);
+
+        // Act: should catch CustomerEmailUnavailableException, flag for review, and return without throwing
+        await processor.ProcessAsync(deliveryId, CancellationToken.None);
+
+        // Assert: verify terminal review state through a fresh context
+        await using var verifyContext = CreateDbContext();
+        var saved = await verifyContext.NotificationDeliveries
+            .AsNoTracking()
+            .SingleAsync(x => x.Id == deliveryId);
+
+        Assert.Equal(1, emailResolver.CallCount);
+        Assert.Equal(0, emailSender.CallCount);
+        Assert.NotNull(saved.ReviewRequiredAtUtc);
+        Assert.Equal(reason.ToString(), saved.ReviewReason);
+        Assert.Equal(expectedError, saved.LastError);
+        Assert.Equal(1, saved.AttemptCount);
+        Assert.Null(saved.RecipientEmail);
+        Assert.Null(saved.SentAtUtc);
+        Assert.Null(saved.ProviderEmailId);
+        Assert.Null(saved.NextAttemptAtUtc);
+        Assert.Null(saved.LeaseId);
+        Assert.Null(saved.LeaseExpiresAtUtc);
     }
 }

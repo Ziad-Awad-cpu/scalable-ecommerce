@@ -4,6 +4,9 @@ using Notifications.Worker;
 using Notifications.Worker.Data;
 using Notifications.Worker.Services;
 using Notifications.Worker.Workers;
+using OpenTelemetry.Exporter;
+using OpenTelemetry.Resources;
+using OpenTelemetry.Trace;
 
 var builder = Host.CreateApplicationBuilder(args);
 builder.Services.AddHostedService<Worker>();
@@ -25,6 +28,44 @@ builder.Services.AddScoped<NotificationDeliveryProcessor>();
 builder.Services.AddHostedService<NotificationSenderWorker>();
 
 builder.Services.AddScoped<NotificationDeliveryReviewService>();
+
+builder.Services.AddHttpClient("Keycloak", client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(5);
+});
+
+builder.Services.AddSingleton<ServiceTokenProvider>();
+
+builder.Services.AddHttpClient("KeycloakAdmin", client =>
+{
+    client.BaseAddress = new Uri(
+        builder.Configuration["KeycloakAdmin:BaseUrl"]
+        ?? throw new InvalidOperationException(
+            "KeycloakAdmin:BaseUrl is missing."));
+
+    client.Timeout = TimeSpan.FromSeconds(5);
+});
+
+builder.Services.AddScoped<ICustomerEmailResolver, KeycloakCustomerEmailResolver>();
+
+if (builder.Environment.IsDevelopment())
+{
+    builder.Services.AddOpenTelemetry()
+        .ConfigureResource(resource =>
+            resource.AddService("notifications-worker"))
+        .WithTracing(tracing => tracing
+            .AddSource(
+                NotificationDeliveryProcessor.ActivitySourceName,
+                Notifications.Worker.Worker.ActivitySourceName)
+            .AddHttpClientInstrumentation()
+            .AddOtlpExporter(options =>
+            {
+                options.Protocol = OtlpExportProtocol.HttpProtobuf;
+                options.Endpoint =
+                    new Uri("http://localhost:4318/v1/traces");
+            }));
+}
+
 
 using var host = builder.Build();
 

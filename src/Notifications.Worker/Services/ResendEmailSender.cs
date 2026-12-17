@@ -37,7 +37,7 @@ public sealed class ResendEmailSender(
         if (!environment.IsDevelopment())
         {
             throw new InvalidOperationException(
-                "Customer email resolution is not implemented outside Development environments.");
+                "Email sending is currently enabled only in Development.");
         }
 
         var apiKey = configuration["Resend:ApiKey"];
@@ -52,16 +52,17 @@ public sealed class ResendEmailSender(
             throw new InvalidOperationException("Configuration value 'Email:From' is missing or empty.");
         }
 
-        var recipientOverride = configuration["Email:DevelopmentRecipientOverride"];
-        if (string.IsNullOrWhiteSpace(recipientOverride))
+        var recipientEmail = delivery.RecipientEmail;
+
+        if (string.IsNullOrWhiteSpace(recipientEmail))
         {
             throw new InvalidOperationException(
-                "Configuration value 'Email:DevelopmentRecipientOverride' is missing or empty.");
+                "Notification delivery must have a saved recipient email before sending.");
         }
 
         var payload = new ResendSendEmailRequest(
             From: fromAddress,
-            To: [recipientOverride],
+            To: [recipientEmail],
             Subject: $"Order {delivery.OrderId} Cancelled",
             Text: $"Order {delivery.OrderId} was cancelled at {delivery.OccurredAtUtc:O}.\n\n" +
                   "Best regards,\n" +

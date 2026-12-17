@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Ecommerce.Contracts.Orders;
 using Microsoft.EntityFrameworkCore;
 using Notifications.Worker.Data;
@@ -13,7 +14,15 @@ public sealed class OrderCancelledHandler(NotificationsDbContext db)
         var deliveryId = Guid.NewGuid();
         var createdAtUtc = DateTimeOffset.UtcNow;
 
+        var currentActivity = Activity.Current;
 
+        var traceParent = currentActivity?.IdFormat == ActivityIdFormat.W3C
+            ? currentActivity.Id
+            : null;
+
+        var traceState = currentActivity?.IdFormat == ActivityIdFormat.W3C
+            ? currentActivity.TraceStateString
+            : null;
 
         await db.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO "NotificationDeliveries" (
@@ -26,7 +35,9 @@ public sealed class OrderCancelledHandler(NotificationsDbContext db)
                 "SentAtUtc",
                 "AttemptCount",
                 "LastError",
-                "NextAttemptAtUtc")
+                "NextAttemptAtUtc",
+                "TraceParent",
+                "TraceState")
             VALUES (
                 {deliveryId},
                 {message.EventId},
@@ -37,7 +48,9 @@ public sealed class OrderCancelledHandler(NotificationsDbContext db)
                 NULL,
                 {0},
                 NULL,
-                NULL)
+                NULL,
+                {traceParent},
+                {traceState})
             ON CONFLICT ("EventId") DO NOTHING
             """, cancellationToken);
     }

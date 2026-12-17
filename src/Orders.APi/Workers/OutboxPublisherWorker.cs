@@ -3,6 +3,7 @@ using Ecommerce.Contracts.Orders;
 using Microsoft.EntityFrameworkCore;
 using Orders.Api.Data;
 using Orders.Api.Services;
+using System.Diagnostics;
 
 namespace Orders.Api.Workers;
 
@@ -13,6 +14,10 @@ public sealed class OutboxPublisherWorker(
     private const string OrderCancelledEventType = "orders.order-cancelled.v1";
     private const int MaxErrorLength = 2000;
 
+    public const string ActivitySourceName = "Orders.Api.Outbox";
+
+    private static readonly ActivitySource Activities =
+        new(ActivitySourceName);
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         // Run every 5 seconds.
@@ -46,6 +51,26 @@ public sealed class OutboxPublisherWorker(
 
                     foreach (var messageRow in batch)
                     {
+                        var parentContext = default(ActivityContext);
+
+                        if (!string.IsNullOrWhiteSpace(messageRow.TraceParent))
+                        {
+                            ActivityContext.TryParse(
+                                messageRow.TraceParent,
+                                messageRow.TraceState,
+                                isRemote: true,
+                                context: out parentContext
+                                );
+                        }
+                            using var activity = Activities.StartActivity(
+                                "outbox.publish",
+                                ActivityKind.Producer,
+                                parentContext
+                                );
+
+                        activity?.SetTag("messaging.message.id", messageRow.Id.ToString());
+                        activity?.SetTag("outbox.message.type", messageRow.Type);
+
                         try
                         {
                             if (!string.Equals(messageRow.Type, OrderCancelledEventType, StringComparison.Ordinal))
@@ -88,6 +113,9 @@ public sealed class OutboxPublisherWorker(
                         }
                         catch (Exception ex)
                         {
+                            activity?.SetStatus(ActivityStatusCode.Error);
+                            activity?.SetTag("error.type", ex.GetType().FullName);
+
                             var failedAtUtc = DateTimeOffset.UtcNow;
                             var nextAttemptAtUtc = failedAtUtc.AddSeconds(30);
                             var errorMessage = Truncate(ex.Message, MaxErrorLength);

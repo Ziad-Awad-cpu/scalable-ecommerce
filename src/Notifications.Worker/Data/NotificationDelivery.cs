@@ -24,4 +24,10 @@ public sealed class NotificationDelivery
 
     public DateTimeOffset? ReviewRequiredAtUtc { get; set; }
     public string? ReviewReason { get; set; }
+
+    public string? RecipientEmail { get; set; }
+
+    public string? TraceParent { get; set; }
+
+    public string? TraceState { get; set; }
 }

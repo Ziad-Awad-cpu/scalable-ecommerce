@@ -8,6 +8,7 @@ using System.Text.Json;
 using Ecommerce.Contracts.Orders;
 namespace Orders.Api.Services;
 
+using System.Diagnostics;
 public sealed class OrderCancellationService(OrdersDbContext db,
 IHttpClientFactory httpClientFactory,
 ServiceTokenProvider serviceTokenProvider)
@@ -140,12 +141,20 @@ ServiceTokenProvider serviceTokenProvider)
                         CustomerId: order.CustomerId,
                         CancelledAtUtc: cancelledAtUtc);
 
+                    var currentActivity = Activity.Current;
+
                     var outboxMessage = new OutboxMessage
                     {
                         Id = orderCancelledEvent.EventId,
                         Type = "orders.order-cancelled.v1",
                         Payload = JsonSerializer.Serialize(orderCancelledEvent),
-                        OccurredAtUtc = cancelledAtUtc
+                        OccurredAtUtc = cancelledAtUtc,
+                        TraceParent = currentActivity?.IdFormat == ActivityIdFormat.W3C
+                            ? currentActivity.Id
+                            : null,
+                        TraceState = currentActivity?.IdFormat == ActivityIdFormat.W3C
+                            ? currentActivity.TraceStateString
+                            : null
                     };
 
                     db.OutboxMessages.Add(outboxMessage);

@@ -7,12 +7,19 @@ using Microsoft.EntityFrameworkCore;
 using Notifications.Worker.Services;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
+using System.Diagnostics;
+using System.Text;
 
 public class Worker(
     ILogger<Worker> logger,
     IConfiguration configuration,
     IServiceScopeFactory serviceScopeFactory) : BackgroundService
 {
+
+    public const string ActivitySourceName = "Notifications.Worker.RabbitMq";
+
+    public static readonly ActivitySource Activities =
+    new(ActivitySourceName);
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var factory = new ConnectionFactory
@@ -113,6 +120,36 @@ public class Worker(
 
             consumer.ReceivedAsync += async (_, eventArgs) =>
             {
+                string? ReadTraceHeader(string name)
+                {
+                    var headers = eventArgs.BasicProperties.Headers;
+
+                    if (headers is null || !headers.TryGetValue(name, out var value))
+                    {
+                        return null;
+                    }
+
+                    return value switch
+                    {
+                        byte[] bytes => Encoding.UTF8.GetString(bytes),
+                        string text => text,
+                        _ => null
+                    };
+                }
+
+                ActivityContext.TryParse(
+                    ReadTraceHeader("traceparent"),
+                    ReadTraceHeader("tracestate"),
+                    isRemote: true,
+                    context: out var parentContext);
+
+                using var activity = Activities.StartActivity(
+                    "order-cancelled.consume",
+                    ActivityKind.Consumer,
+                    parentContext);
+
+                activity?.SetTag("messaging.destination.name", queueName);
+
                 OrderCancelled? orderCancelled;
 
                 try
@@ -155,6 +192,10 @@ public class Worker(
                         cancellationToken: stoppingToken);
                     return;
                 }
+
+                activity?.SetTag(
+                    "messaging.message.id",
+                    orderCancelled.EventId.ToString());
 
                 logger.LogInformation(
                     "Received OrderCancelled event {EventId} for order {OrderId} (DeliveryTag: {DeliveryTag}).",

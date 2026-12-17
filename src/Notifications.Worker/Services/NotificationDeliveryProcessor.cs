@@ -1,20 +1,30 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Conventions;
 using Notifications.Worker.Data;
-
+using System.Diagnostics;
 namespace Notifications.Worker.Services;
 
 public sealed class NotificationDeliveryProcessor(
     NotificationsDbContext db,
-    IEmailSender emailSender)
+    IEmailSender emailSender,
+    ICustomerEmailResolver customerEmailResolver)
 {
     private const int MaxErrorLength = 2000;
+
+    public const string ActivitySourceName = "Notifications.Worker.Deliveries";
+
+    private static readonly ActivitySource Activities =
+        new(ActivitySourceName);
 
     public async Task ProcessAsync(
         Guid deliveryId,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+
+
+
+
 
         var existing = await db.NotificationDeliveries
             .AsNoTracking()
@@ -25,15 +35,34 @@ public sealed class NotificationDeliveryProcessor(
             throw new InvalidOperationException($"Notification delivery {deliveryId} was not found.");
         }
 
+        ActivityContext.TryParse(
+            existing.TraceParent,
+            existing.TraceState,
+            isRemote: true,
+            context: out var parentContext);
+
+        // Start an internal trace span linked to any persisted parent trace context
+        using var activity = Activities.StartActivity(
+            "notification.process",
+            ActivityKind.Internal,
+            parentContext);
+
+
+        activity?.SetTag(
+            "notification.delivery.id",
+            deliveryId.ToString());
+
         if (existing.SentAtUtc is not null)
         {
             // Email has already been sent; DO NOT SEND ANOTHER
+            activity?.SetTag("notification.outcome", "already_sent");
             return;
         }
 
         if(existing.ReviewRequiredAtUtc is not null)
         {
             // Delivery is flagged for manual review; do not send automatically
+            activity?.SetTag("notification.outcome", "review_required");
             return;
         }
 
@@ -58,6 +87,7 @@ public sealed class NotificationDeliveryProcessor(
 
         if (claimedRows != 1)
         {
+            activity?.SetTag("notification.outcome", "not_claimed");
             return;
         }
 
@@ -74,6 +104,7 @@ public sealed class NotificationDeliveryProcessor(
 
         if (delivery.SentAtUtc is not null)
         {
+            activity?.SetTag("notification.outcome", "already_sent");
             return;
         }
 
@@ -87,6 +118,39 @@ public sealed class NotificationDeliveryProcessor(
 
         try
         {
+            if (delivery.RecipientEmail is null)
+            {
+                var recipientEmail = await customerEmailResolver
+                    .ResolveVerifiedEmailAsync(delivery.CustomerId, cancellationToken);
+
+                var snapshotAtUtc = DateTimeOffset.UtcNow;
+
+                var savedRows = await db.Database.ExecuteSqlInterpolatedAsync($"""
+                    UPDATE "NotificationDeliveries"
+                    SET "RecipientEmail" = {recipientEmail}
+                    WHERE "Id" = {deliveryId}
+                    AND "LeaseId" = {leaseId}
+                    AND "LeaseExpiresAtUtc" > {snapshotAtUtc}
+                    AND "SentAtUtc" IS NULL
+                    AND "ReviewRequiredAtUtc" IS NULL
+                    AND "RecipientEmail" IS NULL
+                    """, cancellationToken);
+
+                if (savedRows != 1)
+                {
+                    return;
+                }
+
+                delivery.RecipientEmail = recipientEmail;
+            }
+
+                // Resolving the customer may have taken time.
+                if (delivery.LeaseExpiresAtUtc is null ||
+                    delivery.LeaseExpiresAtUtc <= DateTimeOffset.UtcNow.AddSeconds(15))
+                {
+                    return;
+                }
+         
             providerEmailId = await emailSender.SendOrderCancelledAsync(delivery, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -94,15 +158,19 @@ public sealed class NotificationDeliveryProcessor(
             // Propagate host/application shutdown immediately without scheduling a retry
             throw;
         }
-        catch (Exception ex)
+
+        catch (CustomerEmailUnavailableException ex)
         {
-            var nextAttemptAtUtc = DateTimeOffset.UtcNow.AddMinutes(1);
+            var reviewRequiredAtUtc = DateTimeOffset.UtcNow;
+            var reviewReason = ex.Reason.ToString();
             var errorMessage = Truncate(ex.Message, MaxErrorLength);
 
             await db.Database.ExecuteSqlInterpolatedAsync($"""
                 UPDATE "NotificationDeliveries"
-                SET "LastError" = {errorMessage},
-                    "NextAttemptAtUtc" = {nextAttemptAtUtc},
+                SET "ReviewRequiredAtUtc" = {reviewRequiredAtUtc},
+                    "ReviewReason" = {reviewReason},
+                    "LastError" = {errorMessage},
+                    "NextAttemptAtUtc" = NULL,
                     "LeaseId" = NULL,
                     "LeaseExpiresAtUtc" = NULL
                 WHERE "Id" = {deliveryId}
@@ -110,6 +178,32 @@ public sealed class NotificationDeliveryProcessor(
                   AND "SentAtUtc" IS NULL
                 """, cancellationToken);
 
+            activity?.SetTag("notification.outcome", "review_required");
+            activity?.SetTag("notification.review.reason", ex.Reason.ToString());
+            return;
+        }
+        catch (Exception ex)
+        {
+            activity?.SetStatus(ActivityStatusCode.Error);
+            activity?.SetTag("error.type", ex.GetType().FullName);
+
+            var nextAttemptAtUtc = DateTimeOffset.UtcNow.AddMinutes(1);
+            var errorMessage = Truncate(ex.Message, MaxErrorLength);
+
+            var retryRows = await db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE "NotificationDeliveries"
+            SET "LastError" = {errorMessage},
+                "NextAttemptAtUtc" = {nextAttemptAtUtc},
+                "LeaseId" = NULL,
+                "LeaseExpiresAtUtc" = NULL
+            WHERE "Id" = {deliveryId}
+              AND "LeaseId" = {leaseId}
+              AND "SentAtUtc" IS NULL
+            """, cancellationToken);
+
+            activity?.SetTag(
+                "notification.outcome",
+                retryRows == 1 ? "retry_scheduled" : "claim_lost");
             throw;
         }
 
@@ -135,6 +229,7 @@ public sealed class NotificationDeliveryProcessor(
                 $"Provider '{providerEmailId}' accepted email for delivery {deliveryId}, " +
                 $"but the delivery could not be marked sent because lease '{leaseId}' was no longer owned.");
         }
+        activity?.SetTag("notification.outcome", "sent");
     }
 
     private static string Truncate(string? value, int maxLength)

@@ -2,6 +2,8 @@ using Ecommerce.Contracts.Orders;
 using RabbitMQ.Client;
 using System.Reflection.Metadata.Ecma335;
 using System.Text.Json;
+using System.Diagnostics;
+using System.Text;
 
 namespace Orders.Api.Services;
 
@@ -178,6 +180,24 @@ public sealed class RabbitMqOrderEventPublisher(
                 MessageId = message.EventId.ToString(),
                 Type = "orders.order-cancelled.v1"
             };
+
+            var currentActivity = Activity.Current;
+
+            if (currentActivity is { IdFormat: ActivityIdFormat.W3C, Id: not null })
+            {
+                var headers = new Dictionary<string, object?>
+                {
+                    ["traceparent"] = Encoding.UTF8.GetBytes(currentActivity.Id)
+                };
+
+                if (!string.IsNullOrWhiteSpace(currentActivity.TraceStateString))
+                {
+                    headers["tracestate"] = Encoding.UTF8.GetBytes(
+                        currentActivity.TraceStateString);
+                }
+
+                properties.Headers = headers;
+            }
 
             // mandatory: true ensures unroutable messages aren't silently dropped; await awaits publisher ACK.
             await activeChannel.BasicPublishAsync(

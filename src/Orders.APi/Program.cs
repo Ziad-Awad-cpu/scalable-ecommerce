@@ -7,6 +7,10 @@ using Orders.Api.Services;
 using System.Net.Http.Json;
 using Orders.Api.Workers;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using OpenTelemetry.Exporter;
+using OpenTelemetry.Resources;
+using OpenTelemetry.Trace;
+
 var builder = WebApplication.CreateBuilder(args);
 
 var connectionString = builder.Configuration.GetConnectionString("Orders")
@@ -90,6 +94,23 @@ builder.Services.AddAuthorization(options => {
         policy.RequireClaim("payment_verification_permission", "orders.payment-verify");
     });
 });
+
+if (builder.Environment.IsDevelopment())
+{
+    builder.Services.AddOpenTelemetry()
+        .ConfigureResource(resource =>
+            resource.AddService("orders-api"))
+        .WithTracing(tracing => tracing
+            .AddSource(OutboxPublisherWorker.ActivitySourceName)
+            .AddAspNetCoreInstrumentation() // captures requests entering Orders from Postman
+            .AddHttpClientInstrumentation() // captures calls leaving Orders for other services
+            .AddOtlpExporter(options =>
+            {
+                options.Protocol = OtlpExportProtocol.HttpProtobuf;
+                options.Endpoint =
+                    new Uri("http://localhost:4318/v1/traces");
+            }));
+}
 
 var app = builder.Build();
 

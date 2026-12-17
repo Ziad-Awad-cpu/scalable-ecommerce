@@ -4,7 +4,11 @@ using Inventory.Api.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using OpenTelemetry.Resources;
+using OpenTelemetry.Trace;
 using System.Security.Claims;
+using OpenTelemetry.Exporter;
+
 
 var builder = WebApplication.CreateBuilder(args);
 var connectionString = builder.Configuration.GetConnectionString("Inventory")
@@ -42,6 +46,23 @@ builder.Services.AddAuthorization(options => {
 });
 
 builder.Services.AddScoped<ReservationReleaseService>();
+
+// Connect to OpenTelemetry
+if (builder.Environment.IsDevelopment())
+{
+    builder.Services.AddOpenTelemetry()
+        .ConfigureResource(resource =>
+            resource.AddService("inventory-api"))
+        .WithTracing(tracing => tracing
+            .AddAspNetCoreInstrumentation() // captures requests entering Orders from Postman
+            .AddHttpClientInstrumentation() // captures calls leaving Orders for other services
+            .AddOtlpExporter(options =>
+            {
+                options.Protocol = OtlpExportProtocol.HttpProtobuf;
+                options.Endpoint =
+                    new Uri("http://localhost:4318/v1/traces");
+            }));
+}
 
 var app = builder.Build();
 
