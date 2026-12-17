@@ -5,6 +5,9 @@ using Microsoft.EntityFrameworkCore;
 using Catalog.Api.Endpoints;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using OpenTelemetry.Resources;
+using OpenTelemetry.Exporter;
+using OpenTelemetry.Trace;
 
 var builder = WebApplication.CreateBuilder(args);
 var connectionString = builder.Configuration.GetConnectionString("Catalog")
@@ -32,6 +35,22 @@ builder.Services.AddAuthorization(options =>
         policy.RequireRole("catalog-admin");
     });
 });
+
+// Connect to OpenTelmetry
+if (builder.Environment.IsDevelopment())
+{
+    builder.Services.AddOpenTelemetry()
+    .ConfigureResource(resource =>
+        resource.AddService("catalog-api"))
+    .WithTracing(tracing => tracing
+        .AddAspNetCoreInstrumentation() // captures requests entering from Postman
+        .AddOtlpExporter(options =>
+        {
+            options.Protocol = OtlpExportProtocol.HttpProtobuf;
+            options.Endpoint =
+                new Uri("http://localhost:4318/v1/traces");
+        }));
+}
 
 var app = builder.Build();
 
