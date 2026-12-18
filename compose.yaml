@@ -10,6 +10,19 @@ services:
     volumes:
       - catalog-data:/var/lib/postgresql/data
 
+  catalog-api:
+    profiles: ["staging"]
+    build:
+      context: ./src/Catalog.Api
+    environment:
+      ASPNETCORE_HTTP_PORTS: "8080"
+      ConnectionStrings__Catalog: "Host=catalog-db;Port=5432;Database=catalog;Username=catalog;Password=catalog-local-dev"
+      ASPNETCORE_ENVIRONMENT: Development
+    ports:
+      - "127.0.0.1:15080:8080"
+    depends_on:
+      - catalog-db
+
   cart-db:
     image: postgres:17
     environment:
@@ -131,6 +144,22 @@ services:
     ports:
       - "127.0.0.1:16686:16686"
       - "127.0.0.1:4318:4318"
+
+  gateway-api:
+    profiles: ["staging"]
+    build:
+      context: ./src/Gateway.Api
+    environment:
+      ASPNETCORE_ENVIRONMENT: Staging
+      ASPNETCORE_HTTP_PORTS: "8080"
+      ReverseProxy__Routes__catalog-products__ClusterId: catalog
+      ReverseProxy__Routes__catalog-products__Match__Path: /products
+      ReverseProxy__Routes__catalog-products__Match__Methods__0: GET
+      ReverseProxy__Clusters__catalog__Destinations__local__Address: "http://catalog-api:8080/"
+    ports:
+      - "127.0.0.1:15090:8080"
+    depends_on:
+      - catalog-api
 volumes:
   catalog-data:
   cart-data:
