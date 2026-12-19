@@ -1,5 +1,15 @@
 {
     "realm":  "ecommerce",
+    "users": [
+  {
+    "username": "service-account-notifications-service",
+    "enabled": true,
+    "serviceAccountClientId": "notifications-service",
+    "clientRoles": {
+      "realm-management": ["view-users"]
+    }
+  }
+],
     "notBefore":  0,
     "defaultSignatureAlgorithm":  "RS256",
     "revokeRefreshToken":  false,
@@ -46,6 +56,7 @@
     "failureFactor":  30,
     "maxSecondaryAuthFailures":  0,
     "roles":  {
+
                   "realm":  [
                                 {
                                     "id":  "02ac93af-8f08-4792-b980-6a694158a6f7",
@@ -58,6 +69,7 @@
 
                                                    }
                                 },
+
                                 {
                                     "id":  "3fda65f4-1ed5-45c2-959e-4abc30ace11d",
                                     "name":  "uma_authorization",
@@ -670,6 +682,21 @@
                                                  ]
                     },
                     {
+                        "clientId": "notifications-service",
+                        "enabled": true,
+                        "protocol": "openid-connect",
+                        "clientAuthenticatorType": "client-secret",
+                        "secret": "${NOTIFICATIONS_SERVICE_CLIENT_SECRET}",
+                        "publicClient": false,
+                        "serviceAccountsEnabled": true,
+                        "standardFlowEnabled": false,
+                        "directAccessGrantsEnabled": false,
+                        "implicitFlowEnabled": false,
+                        "fullScopeAllowed": true,
+                        "defaultClientScopes": ["roles", "kc-admin-api"]
+                        },
+
+                    {
                         "id":  "e3ccd62a-fc9c-40aa-9e01-b82027ec86a9",
                         "clientId":  "account-console",
                         "name":  "${client_account-console}",
@@ -1013,7 +1040,7 @@
                                                     "id":  "958740ff-8f34-4424-8e1b-0ebb87b270d6",
                                                     "name":  "payments-attempt-read-permission",
                                                     "protocol":  "openid-connect",
-                                                    "protocolMapper":  "oidc-hardcoded-claim-mapper",   
+                                                    "protocolMapper":  "oidc-hardcoded-claim-mapper",
                                                     "consentRequired":  false,
                                                     "config":  {
                                                                    "introspection.token.claim":  "true",
