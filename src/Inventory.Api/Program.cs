@@ -19,7 +19,9 @@ builder.Services.AddDbContext<InventoryDbContext>(options =>
 
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     .AddJwtBearer(options => {
-        options.Authority = "http://localhost:8080/realms/ecommerce";
+        options.Authority = builder.Configuration["Keycloak:Authority"]
+            ?? "http://localhost:8080/realms/ecommerce";
+        options.MetadataAddress = builder.Configuration["Keycloak:MetadataAddress"];
         options.Audience = "inventory-api";
         options.MapInboundClaims = false;
 

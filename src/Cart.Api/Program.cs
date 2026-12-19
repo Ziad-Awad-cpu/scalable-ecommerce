@@ -16,14 +16,18 @@ builder.Services.AddDbContext<CartDbContext>(options =>
 // Connect to Catalog API
 builder.Services.AddHttpClient("Catalog", client =>
 {
-    client.BaseAddress = new Uri("http://localhost:5080/");
+    client.BaseAddress = new Uri(
+    builder.Configuration["Catalog:BaseUrl"] ?? "http://localhost:5080/");
 });
 
 builder.Services
     .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     .AddJwtBearer(options =>
     {
-        options.Authority = "http://localhost:8080/realms/ecommerce";
+        options.Authority = builder.Configuration["Keycloak:Authority"]
+            ?? "http://localhost:8080/realms/ecommerce";
+
+        options.MetadataAddress = builder.Configuration["Keycloak:MetadataAddress"];
         options.Audience = "cart-api";
         options.MapInboundClaims = false;
 

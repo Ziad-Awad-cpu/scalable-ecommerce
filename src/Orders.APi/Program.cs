@@ -21,27 +21,31 @@ builder.Services.AddDbContext<OrdersDbContext>(options =>
 
 
 // Connect to Cart Service
-builder.Services.AddHttpClient("Cart", client => { 
+builder.Services.AddHttpClient("Cart", client => {
 
-    client.BaseAddress = new Uri("http://localhost:5081/");
+    client.BaseAddress = new Uri(
+    builder.Configuration["Cart:BaseUrl"] ?? "http://localhost:5081/");
 });
 
 // Connect to Catalog Service
 builder.Services.AddHttpClient("Catalog", client =>
 {
-    client.BaseAddress = new Uri("http://localhost:5080");
+    client.BaseAddress = new Uri(
+    builder.Configuration["Catalog:BaseUrl"] ?? "http://localhost:5080/");
     client.Timeout = TimeSpan.FromSeconds(5);
 });
 
 // Connect to Inventory Service
 builder.Services.AddHttpClient("Inventory", client => {
-    client.BaseAddress = new Uri("http://localhost:5083/");
+    client.BaseAddress = new Uri(
+    builder.Configuration["Inventory:BaseUrl"] ?? "http://localhost:5083/");
     client.Timeout = TimeSpan.FromSeconds(5);
 });
 
 // Connect to Payments Service
 builder.Services.AddHttpClient("Payments", client => {
-    client.BaseAddress = new Uri("http://localhost:5084/");
+    client.BaseAddress = new Uri(
+    builder.Configuration["Payments:BaseUrl"] ?? "http://localhost:5084/");
     client.Timeout = TimeSpan.FromSeconds(5);
 });
 
@@ -68,7 +72,9 @@ builder.Services
     .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     .AddJwtBearer(options =>
     {
-        options.Authority = "http://localhost:8080/realms/ecommerce";
+        options.Authority = builder.Configuration["Keycloak:Authority"]
+                ?? "http://localhost:8080/realms/ecommerce";
+        options.MetadataAddress = builder.Configuration["Keycloak:MetadataAddress"];
         options.Audience = "orders-api";
         options.MapInboundClaims = false;
 

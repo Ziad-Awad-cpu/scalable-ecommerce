@@ -34,6 +34,22 @@ services:
     volumes:
       - cart-data:/var/lib/postgresql/data
 
+  cart-api:
+      profiles: ["staging"]
+      build:
+        context: ./src/Cart.Api
+      environment:
+        ASPNETCORE_ENVIRONMENT: Development
+        ASPNETCORE_HTTP_PORTS: "8080"
+        ConnectionStrings__Cart: "Host=cart-db;Port=5432;Database=cart;Username=cart;Password=cart-local-dev"
+        Catalog__BaseUrl: "http://catalog-api:8080/"
+        Keycloak__Authority: "http://localhost:8080/realms/ecommerce"
+        Keycloak__MetadataAddress: "http://keycloak:8080/realms/ecommerce/.well-known/openid-configuration"
+      depends_on:
+        - cart-db
+        - catalog-api
+        - keycloak
+
   orders-db:
     image: postgres:17
     environment:
@@ -44,6 +60,35 @@ services:
       - "127.0.0.1:5435:5432"
     volumes:
       - orders-data:/var/lib/postgresql/data 
+
+  orders-api:
+    profiles: ["staging"]
+    image: ecommerce-orders:local
+    build:
+      context: .
+      dockerfile: src/Orders.APi/Dockerfile
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ASPNETCORE_HTTP_PORTS: "8080"
+      ConnectionStrings__Orders: "Host=orders-db;Port=5432;Database=orders;Username=orders;Password=orders-local-dev"
+      Cart__BaseUrl: "http://cart-api:8080/"
+      Catalog__BaseUrl: "http://catalog-api:8080/"
+      Inventory__BaseUrl: "http://inventory-api:8080/"
+      Payments__BaseUrl: "http://payments-api:8080/"
+      Keycloak__Authority: "http://localhost:8080/realms/ecommerce"
+      Keycloak__MetadataAddress: "http://keycloak:8080/realms/ecommerce/.well-known/openid-configuration"
+      Authentication__TokenEndpoint: "http://keycloak:8080/realms/ecommerce/protocol/openid-connect/token"
+      Authentication__ClientId: orders-service
+      Authentication__ClientSecret: "${ORDERS_SERVICE_CLIENT_SECRET:?Set ORDERS_SERVICE_CLIENT_SECRET}"
+      RabbitMq__HostName: rabbitmq
+      RabbitMq__Username: "${RABBITMQ_USERNAME:?Set RABBITMQ_USERNAME}"
+      RabbitMq__Password: "${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD}"
+    depends_on:
+      - orders-db
+      - cart-api
+      - inventory-api
+      - keycloak
+      - rabbitmq
 
   inventory-db:
     image: postgres:17
@@ -56,6 +101,22 @@ services:
     volumes:
       - inventory-data:/var/lib/postgresql/data
 
+  inventory-api:
+    profiles: ["staging"]
+    build:
+      context: ./src/Inventory.Api
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ASPNETCORE_HTTP_PORTS: "8080"
+      ConnectionStrings__Inventory: "Host=inventory-db;Port=5432;Database=inventory;Username=inventory;Password=inventory-local-dev"
+      Keycloak__Authority: "http://localhost:8080/realms/ecommerce"
+      Keycloak__MetadataAddress: "http://keycloak:8080/realms/ecommerce/.well-known/openid-configuration"
+    ports:
+      - "127.0.0.1:15083:8080"
+    depends_on:
+      - inventory-db
+      - keycloak
+
   payments-db:
     image: postgres:17
     environment:
@@ -67,6 +128,25 @@ services:
     volumes:
       - payments-data:/var/lib/postgresql/data
 
+  payments-api:
+    profiles: ["staging"]
+    build:
+      context: ./src/Payments.Api
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ASPNETCORE_HTTP_PORTS: "8080"
+      ConnectionStrings__Payments: "Host=payments-db;Port=5432;Database=payments;Username=payments;Password=payments-local-dev"
+      Orders__BaseUrl: "http://orders-api:8080/"
+      Keycloak__Authority: "http://localhost:8080/realms/ecommerce"
+      Keycloak__MetadataAddress: "http://keycloak:8080/realms/ecommerce/.well-known/openid-configuration"
+      Authentication__TokenEndpoint: "http://keycloak:8080/realms/ecommerce/protocol/openid-connect/token"
+      Authentication__ClientId: payments-service
+      Authentication__ClientSecret: "${PAYMENTS_SERVICE_CLIENT_SECRET:?Set PAYMENTS_SERVICE_CLIENT_SECRET}"
+      SimulatedPayments__Outcome: Succeeded
+    depends_on:
+      - payments-db
+      - orders-api
+      - keycloak
   keycloak-db:
     image: postgres:17
     environment:
@@ -93,6 +173,8 @@ services:
       KC_BOOTSTRAP_ADMIN_PASSWORD: admin-local-dev
       ORDERS_SERVICE_CLIENT_SECRET: ${ORDERS_SERVICE_CLIENT_SECRET:?Set ORDERS_SERVICE_CLIENT_SECRET}
       PAYMENTS_SERVICE_CLIENT_SECRET: ${PAYMENTS_SERVICE_CLIENT_SECRET:?Set PAYMENTS_SERVICE_CLIENT_SECRET}
+      KC_HOSTNAME: "http://localhost:8080"
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
     ports:
       - "127.0.0.1:8080:8080"
     volumes:
@@ -139,6 +221,28 @@ services:
     ports:
       - "127.0.0.1:8025:8025"
 
+  notifications-worker:
+    profiles: ["staging"]
+    build:
+      context: .
+      dockerfile: src/Notifications.Worker/Dockerfile
+    environment:
+      DOTNET_ENVIRONMENT: Development
+      ConnectionStrings__Notifications: "Host=notifications-db;Port=5432;Database=notifications;Username=notifications;Password=notifications-local-dev"
+      RabbitMq__HostName: rabbitmq
+      RabbitMq__Username: "${RABBITMQ_USERNAME}"
+      RabbitMq__Password: "${RABBITMQ_PASSWORD}"
+      Authentication__TokenEndpoint: "http://keycloak:8080/realms/ecommerce/protocol/openid-connect/token"
+      Authentication__ClientId: notifications-service
+      Authentication__ClientSecret: "${NOTIFICATIONS_SERVICE_CLIENT_SECRET:-}"
+      KeycloakAdmin__BaseUrl: "http://keycloak:8080/admin/realms/ecommerce/"
+      Resend__ApiKey: "${RESEND_API_KEY:-}"
+      Email__From: "${NOTIFICATIONS_EMAIL_FROM:-}"
+    depends_on:
+      - notifications-db
+      - rabbitmq
+      - keycloak
+
   jaeger:
     image: cr.jaegertracing.io/jaegertracing/jaeger:2.23.0
     ports:
@@ -156,10 +260,40 @@ services:
       ReverseProxy__Routes__catalog-products__Match__Path: /products
       ReverseProxy__Routes__catalog-products__Match__Methods__0: GET
       ReverseProxy__Clusters__catalog__Destinations__local__Address: "http://catalog-api:8080/"
+      ReverseProxy__Routes__cart-get__ClusterId: cart
+      ReverseProxy__Routes__cart-get__Match__Path: /cart/items
+      ReverseProxy__Routes__cart-get__Match__Methods__0: GET
+      ReverseProxy__Clusters__cart__Destinations__local__Address: "http://cart-api:8080/"
+      ReverseProxy__Routes__cart-add-item__ClusterId: cart
+      ReverseProxy__Routes__cart-add-item__Match__Path: /cart/items
+      ReverseProxy__Routes__cart-add-item__Match__Methods__0: POST
+      ReverseProxy__Routes__cart-delete-item__ClusterId: cart
+      ReverseProxy__Routes__cart-delete-item__Match__Path: "/cart/items/{productId:int}"
+      ReverseProxy__Routes__cart-delete-item__Match__Methods__0: DELETE
+      ReverseProxy__Routes__checkout-generate-quote__ClusterId: orders
+      ReverseProxy__Routes__checkout-generate-quote__Match__Path: /checkout/quotes
+      ReverseProxy__Routes__checkout-generate-quote__Match__Methods__0: POST
+      ReverseProxy__Routes__checkout-confirm-quote__ClusterId: orders
+      ReverseProxy__Routes__checkout-confirm-quote__Match__Path: "/checkout/quotes/{quoteId:guid}/confirm"
+      ReverseProxy__Routes__checkout-confirm-quote__Match__Methods__0: POST
+      ReverseProxy__Clusters__orders__Destinations__local__Address: "http://orders-api:8080/"
+      ReverseProxy__Routes__payments-create-attempt__ClusterId: payments
+      ReverseProxy__Routes__payments-create-attempt__Match__Path: /payments/attempts
+      ReverseProxy__Routes__payments-create-attempt__Match__Methods__0: POST
+      ReverseProxy__Clusters__payments__Destinations__local__Address: "http://payments-api:8080/"
+      ReverseProxy__Routes__orders-get-by-id__ClusterId: orders
+      ReverseProxy__Routes__orders-get-by-id__Match__Path: "/orders/{orderId:guid}"
+      ReverseProxy__Routes__orders-get-by-id__Match__Methods__0: GET
+      ReverseProxy__Routes__orders-cancel__ClusterId: orders
+      ReverseProxy__Routes__orders-cancel__Match__Path: "/orders/{orderId:guid}/cancel"
+      ReverseProxy__Routes__orders-cancel__Match__Methods__0: POST
     ports:
       - "127.0.0.1:15090:8080"
     depends_on:
       - catalog-api
+      - cart-api
+      - orders-api
+      - payments-api
 volumes:
   catalog-data:
   cart-data:

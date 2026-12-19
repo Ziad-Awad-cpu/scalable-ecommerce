@@ -27,7 +27,8 @@ builder.Services.AddScoped<IPaymentProvider, SimulatedPaymentProvider>();
 
 //Connect to Orders service
 builder.Services.AddHttpClient("Orders", client => {
-    client.BaseAddress = new Uri("http://localhost:5082/");
+    client.BaseAddress = new Uri(
+        builder.Configuration["Orders:BaseUrl"] ?? "http://localhost:5082/");
     client.Timeout = TimeSpan.FromSeconds(5);
 });
 
@@ -48,7 +49,9 @@ builder.Services.AddSingleton<ServiceTokenProvider>();
 
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     .AddJwtBearer(options => {
-        options.Authority = "http://localhost:8080/realms/ecommerce";
+        options.Authority = builder.Configuration["Keycloak:Authority"]
+                 ?? "http://localhost:8080/realms/ecommerce";
+        options.MetadataAddress = builder.Configuration["Keycloak:MetadataAddress"];
         options.Audience = "payments-api";
         options.MapInboundClaims = false;
 
