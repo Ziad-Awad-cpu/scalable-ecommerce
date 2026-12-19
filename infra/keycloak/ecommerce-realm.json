@@ -1,5 +1,14 @@
 {
     "realm":  "ecommerce",
+    "smtpServer": {
+    "host": "mailpit",
+    "port": "1025",
+    "from": "accounts@example.test",
+    "fromDisplayName": "Ecommerce Demo",
+    "auth": "false",
+    "ssl": "false",
+    "starttls": "false"
+},
     "users": [
   {
     "username": "service-account-notifications-service",
