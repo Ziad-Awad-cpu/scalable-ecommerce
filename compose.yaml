@@ -43,7 +43,7 @@ services:
         ASPNETCORE_HTTP_PORTS: "8080"
         ConnectionStrings__Cart: "Host=cart-db;Port=5432;Database=cart;Username=cart;Password=cart-local-dev"
         Catalog__BaseUrl: "http://catalog-api:8080/"
-        Keycloak__Authority: "http://localhost:8080/realms/ecommerce"
+        Keycloak__Authority: "${KEYCLOAK_PUBLIC_URL:-http://localhost:8080}/realms/ecommerce"
         Keycloak__MetadataAddress: "http://keycloak:8080/realms/ecommerce/.well-known/openid-configuration"
       depends_on:
         - cart-db
@@ -75,7 +75,7 @@ services:
       Catalog__BaseUrl: "http://catalog-api:8080/"
       Inventory__BaseUrl: "http://inventory-api:8080/"
       Payments__BaseUrl: "http://payments-api:8080/"
-      Keycloak__Authority: "http://localhost:8080/realms/ecommerce"
+      Keycloak__Authority: "${KEYCLOAK_PUBLIC_URL:-http://localhost:8080}/realms/ecommerce"
       Keycloak__MetadataAddress: "http://keycloak:8080/realms/ecommerce/.well-known/openid-configuration"
       Authentication__TokenEndpoint: "http://keycloak:8080/realms/ecommerce/protocol/openid-connect/token"
       Authentication__ClientId: orders-service
@@ -109,7 +109,7 @@ services:
       ASPNETCORE_ENVIRONMENT: Development
       ASPNETCORE_HTTP_PORTS: "8080"
       ConnectionStrings__Inventory: "Host=inventory-db;Port=5432;Database=inventory;Username=inventory;Password=inventory-local-dev"
-      Keycloak__Authority: "http://localhost:8080/realms/ecommerce"
+      Keycloak__Authority: "${KEYCLOAK_PUBLIC_URL:-http://localhost:8080}/realms/ecommerce"
       Keycloak__MetadataAddress: "http://keycloak:8080/realms/ecommerce/.well-known/openid-configuration"
     ports:
       - "127.0.0.1:15083:8080"
@@ -137,7 +137,7 @@ services:
       ASPNETCORE_HTTP_PORTS: "8080"
       ConnectionStrings__Payments: "Host=payments-db;Port=5432;Database=payments;Username=payments;Password=payments-local-dev"
       Orders__BaseUrl: "http://orders-api:8080/"
-      Keycloak__Authority: "http://localhost:8080/realms/ecommerce"
+      Keycloak__Authority: "${KEYCLOAK_PUBLIC_URL:-http://localhost:8080}/realms/ecommerce"
       Keycloak__MetadataAddress: "http://keycloak:8080/realms/ecommerce/.well-known/openid-configuration"
       Authentication__TokenEndpoint: "http://keycloak:8080/realms/ecommerce/protocol/openid-connect/token"
       Authentication__ClientId: payments-service
@@ -173,7 +173,7 @@ services:
       KC_BOOTSTRAP_ADMIN_PASSWORD: admin-local-dev
       ORDERS_SERVICE_CLIENT_SECRET: ${ORDERS_SERVICE_CLIENT_SECRET:?Set ORDERS_SERVICE_CLIENT_SECRET}
       PAYMENTS_SERVICE_CLIENT_SECRET: ${PAYMENTS_SERVICE_CLIENT_SECRET:?Set PAYMENTS_SERVICE_CLIENT_SECRET}
-      KC_HOSTNAME: "http://localhost:8080"
+      KC_HOSTNAME: "${KEYCLOAK_PUBLIC_URL:-http://localhost:8080}"
       KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
       NOTIFICATIONS_SERVICE_CLIENT_SECRET: "${NOTIFICATIONS_SERVICE_CLIENT_SECRET:?Set NOTIFICATIONS_SERVICE_CLIENT_SECRET}"
     ports:
