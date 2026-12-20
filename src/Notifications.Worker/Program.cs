@@ -18,10 +18,23 @@ builder.Services.AddDbContext<NotificationsDbContext>(options =>
             "ConnectionStrings:Notifications is missing.")));
 builder.Services.AddScoped<OrderCancelledHandler>();
 
-builder.Services.AddHttpClient<IEmailSender, ResendEmailSender>(client =>
+var mailpitBaseUrl = builder.Configuration["Mailpit:BaseUrl"];
+
+if (builder.Environment.IsDevelopment() && !string.IsNullOrWhiteSpace(mailpitBaseUrl))
 {
-    client.Timeout = TimeSpan.FromSeconds(10);
-});
+    builder.Services.AddHttpClient<IEmailSender, MailpitEmailSender>(client =>
+    {
+        client.BaseAddress = new Uri(mailpitBaseUrl, UriKind.Absolute);
+        client.Timeout = TimeSpan.FromSeconds(10);
+    });
+}
+else
+{
+    builder.Services.AddHttpClient<IEmailSender, ResendEmailSender>(client =>
+    {
+        client.Timeout = TimeSpan.FromSeconds(10);
+    });
+}
 
 builder.Services.AddScoped<NotificationDeliveryProcessor>();
 

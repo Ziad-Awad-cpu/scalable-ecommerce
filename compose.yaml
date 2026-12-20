@@ -239,6 +239,7 @@ services:
       KeycloakAdmin__BaseUrl: "http://keycloak:8080/admin/realms/ecommerce/"
       Resend__ApiKey: "${RESEND_API_KEY:-}"
       Email__From: "${NOTIFICATIONS_EMAIL_FROM:-}"
+      Mailpit__BaseUrl: "${MAILPIT_BASE_URL:-}"
     depends_on:
       - notifications-db
       - rabbitmq
