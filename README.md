@@ -22,6 +22,9 @@ docker compose -p ecommerce-demo --profile staging up -d `
 
 Wait for PostgreSQL to start. Run the following in a fresh PowerShell window. It reads the demo connection strings from Compose without printing them and uses the database ports published on the Windows host.
 
+dotnet tool restore --tool-manifest .\dotnet-tools.json
+dotnet restore .\ScalableEcommerce.slnx
+
 ```powershell
 $demoConfigJson = docker compose -p ecommerce-demo --profile staging config --format json
 if ($LASTEXITCODE -ne 0) {
