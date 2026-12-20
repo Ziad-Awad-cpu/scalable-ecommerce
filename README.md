@@ -543,3 +543,6 @@ finally {
     Remove-Variable demoConfigJson, demoConfig, connection, hostConnection, previousConnections -ErrorAction SilentlyContinue
 }
 ```
+## License
+
+This project is licensed under the [MIT License](LICENSE).
